@@ -28,3 +28,9 @@ an installed copy. That is tracked as `L-02` in the atlas.
 
 Read `../road-atlas/INDEX.md` before changing anything here, and check which repositories are
 listed as consumers.
+
+## Pattern catalogue
+
+- Before building a capability, check `../road-atlas/patterns/INDEX.md` and the relevant `PATTERNS.md` for an existing pattern. Reuse or adapt it where it fits.
+- If a change adds, moves, renames or materially changes a reusable pattern, update this repo's `PATTERNS.md` in the same commit.
+- Never rename or delete a slug. Mark replaced patterns `superseded` and name the replacement.
