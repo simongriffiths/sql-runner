@@ -34,6 +34,17 @@ public struct PrincipalMeta: Codable, Equatable {
     }
 }
 
+public struct ApiKeyMeta: Codable, Equatable {
+    public var set_at: String
+    /// Free text about the key, such as its service and account. Never the value.
+    public var note: String?
+
+    public init(set_at: String, note: String?) {
+        self.set_at = set_at
+        self.note = note
+    }
+}
+
 enum Meta {
     static func encode<T: Encodable>(_ value: T) -> Data {
         let encoder = JSONEncoder()

@@ -1,2 +1,3 @@
 .build/
 .swiftpm/
+Sources/road-secrets/BuildInfo.generated.swift
