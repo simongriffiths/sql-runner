@@ -9,6 +9,9 @@ public protocol Terminal {
     /// Reads one line from standard input with no prompt, and with echo off when standard input
     /// is a terminal, so a password can be piped in. Nil if standard input is empty.
     func readStandardInputSecret() -> String?
+    /// Reads all of standard input, exactly as given, with no prompt and with echo off at a
+    /// terminal. Nil if there is nothing at all. Used for API key values.
+    func readStandardInputAll() -> String?
 }
 
 public struct SystemTerminal: Terminal {
@@ -32,5 +35,18 @@ public struct SystemTerminal: Terminal {
         }
         guard let line = readLine(strippingNewline: true), !line.isEmpty else { return nil }
         return line
+    }
+
+    public func readStandardInputAll() -> String? {
+        if isInteractive {
+            // One line, typed or pasted, without echo. readpassphrase drops the newline.
+            var buffer = [CChar](repeating: 0, count: 8192)
+            guard let result = readpassphrase("", &buffer, buffer.count, RPP_REQUIRE_TTY) else { return nil }
+            let value = String(cString: result)
+            for i in buffer.indices { buffer[i] = 0 }
+            return value.isEmpty ? nil : value
+        }
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        return data.isEmpty ? nil : String(decoding: data, as: UTF8.self)
     }
 }

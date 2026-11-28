@@ -53,7 +53,7 @@ After install, ask the user to configure `config/connections.conf` unless it alr
 
 ## Passwords
 
-When a script or test needs a dev or test password, get it with `road-secrets get <key>`. Pass it on through standard input or an environment variable.
+When a script or test needs a dev or test password, or an API key, get it with `road-secrets get <key>`. Pass it on through standard input or an environment variable. API keys use the kind `apikey` and may be live production keys. Read them only when the task needs them, and never print them.
 
 - Never echo a password.
 - Never write one to a file in a repository.
@@ -61,7 +61,7 @@ When a script or test needs a dev or test password, get it with `road-secrets ge
 - Never create or change an entry for `prod`.
 - Always call the tool as `road-secrets`, never by its full path.
 - Always write keys exactly as `road-secrets list` prints them. `set`, `sync`, `get`, `copy`, `check` and `delete` take only the key.
-- To create an entry, use `road-secrets add --app <app> --env <env> --kind <db|principal> --name <NAME>` with the kind's details. Do not guess `--kind`. Pass a current password only through standard input, never as an argument. If you do not have it, use `--via-admin` or ask the user to run `add` themselves.
+- To create an entry, use `road-secrets add --app <app> --env <env> --kind <db|principal|apikey> --name <NAME>` with the kind's details. Do not guess `--kind`. Pass a current password only through standard input, never as an argument. If you do not have it, use `--via-admin` or ask the user to run `add` themselves.
 - Always write `--env` as the first argument to `bin/run-sql.sh`. The user's approval rules for ADMIN work depend on it.
 
 If `road-secrets` is not installed, tell the user about `bin/install-road-secrets.sh` in the sql-runner repository. Do not install it into a project.

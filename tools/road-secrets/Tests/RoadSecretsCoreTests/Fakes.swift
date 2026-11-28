@@ -103,6 +103,10 @@ final class FakeTerminal: Terminal {
         stdinReads += 1
         return stdin
     }
+    func readStandardInputAll() -> String? {
+        stdinReads += 1
+        return stdin
+    }
 }
 
 final class FakeLogin: LoginChecking {

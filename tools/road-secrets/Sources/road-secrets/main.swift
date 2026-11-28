@@ -18,11 +18,7 @@ let dependencies = Dependencies(
     now: { Date() },
     out: { print($0) },
     err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) },
-    copyToClipboard: { value in
-        let board = NSPasteboard.general
-        board.clearContents()
-        return board.setString(value, forType: .string)
-    },
+    copyToClipboard: { Clipboard.write($0) },
     isLocalEnvIgnored: Dependencies.gitIgnored(runner: runner)
 )
 

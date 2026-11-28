@@ -115,6 +115,8 @@ public func databaseName(fromConnectString connect: String) -> String? {
 /// Spec Section 5.7. `db` and `connections` are known only for `db` keys.
 public enum ProdGuard {
     public static func check(key: Key, db: String?, connections: [String], atlas: Atlas) throws {
+        // API keys are the deliberate exception (spec Section 3, item 11).
+        if key.kind == .apikey { return }
         if key.env == "prod" {
             throw RoadError(.refused, "refused: \(key) is for environment prod")
         }

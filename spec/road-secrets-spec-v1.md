@@ -1,9 +1,9 @@
 # road-secrets Specification
 
-**Version:** 1.7 (draft)
+**Version:** 1.8 (draft)
 **Date:** 2026-11-28
 **Repository:** `sql-runner`
-**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.6 is built. The `apikey` kind added in 1.7 is specified but not built yet. Open questions are in Section 16.
+**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.8 is built. Open questions are in Section 16.
 
 ---
 
@@ -256,6 +256,16 @@ road/road-cal/dev/db/ROAD_CAL_SCHEMA	2026-11-21	road-cal dev db ROAD_CAL_SCHEMA
 
 The fields are key, date set and label, separated by tabs. A prefix narrows the output. For example, `list road/road-cal/dev` shows only road-cal's dev entries. `--all` also shows previous items, marked `(previous)`.
 
+**This output is an interface.** ClipGrid's password panel runs `list` and then `copy` on the key it shows, so the format must stay stable:
+
+- One line per entry, on standard output, sorted by key, with nothing else on standard output.
+- Exactly three fields separated by a tab: the key exactly as other commands accept it, the date set as `YYYY-MM-DD`, and the label `<app> <env> <kind> <NAME>`.
+- The same format for every kind, `apikey` included.
+- Only with `--all`, a previous item adds a fourth field, `(previous)`.
+- Never a password or API key value.
+
+A change to this format is a breaking change, and ClipGrid must change with it.
+
 ### 7.3 `add`
 
 `add` creates an entry that does not exist yet, then sets its first password. It never asks a question, so it can run unattended.
@@ -363,7 +373,7 @@ Prints the password or API key followed by a newline, and nothing else, to stand
 
 ### 7.8 `copy <key>`
 
-Puts the password on the clipboard using `NSPasteboard`. Prints `copied <key>` to standard error. It is useful only at the Mac itself, or from a device sharing its clipboard through the same Apple ID.
+Puts the password or API key on the general pasteboard using `NSPasteboard`, as one item holding two types: the value as a plain string, and the empty marker type `org.nspasteboard.ConcealedType`. Clipboard managers that follow the nspasteboard.org convention then do not record or show the value. This applies to every kind. Prints `copied <key>` to standard error. It is useful only at the Mac itself, or from a device sharing its clipboard through the same Apple ID.
 
 ### 7.9 `check <key>`
 
@@ -547,7 +557,7 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
 
 ## 13. Tests
 
-- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing. For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
+- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing, the concealed marker on `copy`, and the `list` format for every kind (Section 7.2). For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
 - **Integration checklist (manual, recorded in `docs/journal/`):**
   1. `init` succeeds, and a second `init` succeeds too. Neither leaves an item behind.
   2. `add` roadkitdb's ADMIN, piping its current password on standard input. Rotate it with `set <key>`, then run `check`. All succeed.
@@ -602,6 +612,12 @@ These are not part of the build.
 3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.9).
 
 ---
+
+## Changes in 1.8
+
+- `copy` writes the `org.nspasteboard.ConcealedType` marker on the same pasteboard item as the value, for every kind, so clipboard managers treat it as concealed (Section 7.8).
+- `list`'s output is now a stated interface, which ClipGrid depends on: three tab-separated fields per line, the same for every kind including `apikey` (Section 7.2).
+- The `apikey` kind from 1.7 is built.
 
 ## Changes in 1.7
 

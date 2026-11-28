@@ -83,28 +83,37 @@ public final class App {
 
           init                    check that the tool can use the login keychain
           list [prefix] [--all]   list keys; never shows passwords
-          add --app <app> --env <env> --kind db|principal --name <NAME> [details]
-                                  create a new entry and set its first password
-          set <key>               generate a new password and apply it everywhere
+          add --app <app> --env <env> --kind db|principal|apikey --name <NAME> [details]
+                                  create a new entry and set its first password,
+                                  or store an API key
+          set <key>               generate a new password and apply it everywhere;
+                                  for an API key, replace the value from standard input
           sync <key>              push the Keychain password into every copy
-          get <key>               print the password
-          copy <key>              put the password on the clipboard
+          get <key>               print the password or API key
+          copy <key>              put it on the clipboard, marked concealed
           check <key>             prove the stored password works
           delete <key> [--yes]    remove the entry
 
-        <key> is written exactly as list prints it: road/<app>/<env>/<db|principal>/<NAME>.
+        <key> is written exactly as list prints it: road/<app>/<env>/<db|principal|apikey>/<NAME>.
 
         add details for db:         --connection <name> --wallet <zip|dir> --tns <name>
                                     [--via-admin] [--yes]
                                     Without --via-admin, the current password is read from
                                     standard input, with no prompt and no echo.
         add details for principal:  [--project <path>] [--ords-url <url>]
+        add details for apikey:     [--note <text>]. The value is read from standard input,
+                                    with no prompt and no echo; one trailing newline is removed.
+                                    API keys may be for env prod and may be live: use
+                                    least-privilege, spend-capped keys.
 
         Optional on existing keys:  set --via-admin, set --yes (several connections),
                                     set/sync/check --project <path> (principal keys)
         The project folder defaults to the stored one, else $ROAD_PROJECTS/<app>,
         else ~/Projects/<app>.
         """
+
+    /// API key values handled in this run. Masked in every error message (spec Section 8).
+    var handledValues: [String] = []
 
     public init(_ dependencies: Dependencies) {
         d = dependencies
@@ -116,7 +125,7 @@ public final class App {
             try dispatch(args)
             return ExitCode.success.rawValue
         } catch let error as RoadError {
-            d.err("road-secrets: \(error.message)")
+            d.err("road-secrets: \(scrub(error.message, secrets: handledValues))")
             return error.code.rawValue
         } catch {
             d.err("road-secrets: \(error.localizedDescription)")
@@ -138,7 +147,7 @@ public final class App {
         case "add":
             let a = try Arguments(rest, flags: ["via-admin", "yes"],
                                   values: ["app", "env", "kind", "name", "connection", "wallet", "tns",
-                                           "project", "ords-url"])
+                                           "project", "ords-url", "note"])
             try add(a)
         case "set":
             let a = try Arguments(rest, flags: ["via-admin", "yes"], values: ["project"])
@@ -150,6 +159,11 @@ public final class App {
             case .principal:
                 guard a.flags.isEmpty else { throw RoadError(.usage, "--via-admin and --yes are only for db keys") }
                 try setPrincipal(key, projectOverride: a.values["project"])
+            case .apikey:
+                guard a.flags.isEmpty, a.values.isEmpty else {
+                    throw RoadError(.usage, "set for an API key takes only the key; the value comes from standard input")
+                }
+                try setApiKey(key)
             }
         case "sync":
             let a = try Arguments(rest, flags: [], values: ["project"])
@@ -159,6 +173,10 @@ public final class App {
                 guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for principal keys") }
                 try syncDb(key)
             case .principal: try syncPrincipal(key, projectOverride: a.values["project"])
+            case .apikey:
+                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for principal keys") }
+                _ = try existing(key)
+                d.out("nothing to sync for apikey")
             }
         case "get":
             let key = try oneKey(try Arguments(rest, flags: [], values: []))
@@ -175,6 +193,10 @@ public final class App {
                 guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for principal keys") }
                 try checkDb(key)
             case .principal: try checkPrincipal(key, projectOverride: a.values["project"])
+            case .apikey:
+                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for principal keys") }
+                _ = try existing(key)
+                d.out("nothing to check for apikey")
             }
         case "delete":
             let a = try Arguments(rest, flags: ["yes"], values: [])
@@ -215,13 +237,22 @@ public final class App {
             throw RoadError(.usage, "add needs \(missing.joined(separator: ", "))")
         }
         guard let kind = Kind(rawValue: kindText) else {
-            throw RoadError(.usage, "--kind must be db or principal")
+            throw RoadError(.usage, "--kind must be db, principal or apikey")
         }
         let key = try Key.parse("road/\(app)/\(env)/\(kind.rawValue)/\(name)")
         if try d.store.attributes(service: key.service, account: key.account) != nil {
             throw RoadError(.usage, "\(key) already exists. To change its password, run: road-secrets set \(key)")
         }
+        if kind != .apikey && a.values["note"] != nil {
+            throw RoadError(.usage, "--note is only for apikey keys")
+        }
         switch kind {
+        case .apikey:
+            let wrong = ["connection", "wallet", "tns", "project", "ords-url"].filter { a.values[$0] != nil }
+            guard wrong.isEmpty, a.flags.isEmpty else {
+                throw RoadError(.usage, "an apikey takes only --note; the value comes from standard input")
+            }
+            try storeApiKey(key, value: try readApiKey(key), note: a.values["note"], existing: nil)
         case .db:
             let wrong = ["project", "ords-url"].filter { a.values[$0] != nil }
             guard wrong.isEmpty else { throw RoadError(.usage, "--project and --ords-url are only for principal keys") }
@@ -252,6 +283,45 @@ public final class App {
             try changePrincipal(key, project: project, ords: a.values["ords-url"], existing: nil)
         }
         d.out(key.description)
+    }
+
+    // MARK: API keys (spec Section 7.5a)
+
+    /// Reads an API key value from standard input and removes one trailing newline only.
+    func readApiKey(_ key: Key) throws -> String {
+        let value = App.trimOneNewline(d.terminal.readStandardInputAll() ?? "")
+        guard !value.isEmpty else {
+            throw RoadError(.usage, "no value on standard input for \(key). Pipe the API key in; nothing was changed.")
+        }
+        handledValues.append(value)
+        return value
+    }
+
+    /// Removes one trailing "\n" or "\r\n", and nothing else. Works on Unicode scalars, because
+    /// Swift counts "\r\n" as a single Character.
+    static func trimOneNewline(_ text: String) -> String {
+        var scalars = Array(text.unicodeScalars)
+        if scalars.last == "\n" {
+            scalars.removeLast()
+            if scalars.last == "\r" { scalars.removeLast() }
+        }
+        var out = String.UnicodeScalarView()
+        out.append(contentsOf: scalars)
+        return String(out)
+    }
+
+    func storeApiKey(_ key: Key, value: String, note: String?, existing: ItemAttributes?) throws {
+        let meta = ApiKeyMeta(set_at: Clock.iso8601(d.now()), note: note)
+        try d.store.write(service: key.service, account: key.account, password: value, label: key.label,
+                          comment: comment(), generic: Meta.encode(meta))
+        d.err("road-secrets: stored \(key)")
+    }
+
+    /// `set` for an API key: replace the value by hand, keeping the note. No previous item.
+    func setApiKey(_ key: Key) throws {
+        let attributes = try existing(key)
+        let note = Meta.decode(ApiKeyMeta.self, attributes.generic)?.note
+        try storeApiKey(key, value: try readApiKey(key), note: note, existing: attributes)
     }
 
     // MARK: Store helpers

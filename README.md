@@ -184,7 +184,7 @@ bin/db-history-show.sh <run_id-or-prefix>
 
 ## Passwords
 
-`road-secrets` generates, stores and applies passwords for ROAD development and test environments. Nobody needs to choose or remember one. It keeps each password in the macOS login keychain and keeps the copies up to date: the database user's SQLcl saved connections, or a road-kit app's `config/local.env`. It refuses anything for production. The full design is in `spec/road-secrets-spec-v1.md`.
+`road-secrets` generates, stores and applies passwords for ROAD development and test environments. Nobody needs to choose or remember one. It also stores API keys for outside services. It keeps each password in the macOS login keychain and keeps the copies up to date: the database user's SQLcl saved connections, or a road-kit app's `config/local.env`. It refuses anything for production. The full design is in `spec/road-secrets-spec-v1.md`.
 
 It is a per-user tool for macOS, installed once per Mac. It is not copied into projects.
 
@@ -202,6 +202,7 @@ Keys look like `road/<app>/<env>/<db|principal>/<NAME>`:
 road/road-kit/dev/principal/ADMIN    a road-kit scaffold login
 road/roadkitdb/dev/db/ADMIN          ADMIN of a database that serves no production
 road/livehub/dev/db/LIVEHUB_DEPLOY   a database user, with every saved connection that logs in as it
+road/shared/dev/apikey/OPENAI        an API key that no single app owns
 ```
 
 Every everyday command takes one argument: the key, exactly as `list` prints it. The commands work from any folder.
@@ -209,11 +210,11 @@ Every everyday command takes one argument: the key, exactly as `list` prints it.
 | Command | What it does |
 |---|---|
 | `road-secrets list [prefix] [--all]` | Lists keys. Never shows passwords. |
-| `road-secrets add --app <app> --env <env> --kind <db\|principal> --name <NAME> [details]` | Creates a new entry and sets its first password |
+| `road-secrets add --app <app> --env <env> --kind <db\|principal\|apikey> --name <NAME> [details]` | Creates a new entry and sets its first password, or stores an API key |
 | `road-secrets set <key>` | Generates a new password and applies it everywhere |
 | `road-secrets sync <key>` | Pushes the Keychain password into every copy |
 | `road-secrets get <key>` | Prints the password, for scripts |
-| `road-secrets copy <key>` | Puts the password on the clipboard |
+| `road-secrets copy <key>` | Puts the password on the clipboard, marked concealed so clipboard managers do not keep it |
 | `road-secrets check <key>` | Proves the stored password works |
 | `road-secrets delete <key> [--yes]` | Removes the entry. Changes nothing else. |
 
@@ -237,6 +238,20 @@ road-secrets add --app livehub --env dev --kind db --name LIVEHUB_DEPLOY --via-a
 The password changes once, and every saved connection that logs in as that user is re-saved, proxy logins included. When there is more than one, pass `--yes`. Later, `road-secrets set <key>` rotates it, with everything else taken from the entry. `set` asks before re-saving several connections when you are at a terminal. Otherwise it needs `--yes`. Run it in a desktop session on the Mac, not over SSH.
 
 To add a road-kit principal, use `road-secrets add --app road-kit --env dev --kind principal --name ADMIN`. The app's folder is `$ROAD_PROJECTS/<app>`, or `~/Projects/<app>` if `ROAD_PROJECTS` is unset. Pass `--project <path>` if it is elsewhere. The folder is stored, so later commands find it from anywhere.
+
+### API keys
+
+To store an API key, pipe it in. The value is never an argument, there is no prompt and no echo, and one trailing newline is removed. `--note` is optional and is stored beside the key, never in it.
+
+```bash
+pbpaste | road-secrets add --app shared --env dev --kind apikey --name OPENAI --note "OpenAI, project road-dev"
+```
+
+To replace a key after the service has issued a new one, use `pbpaste | road-secrets set road/shared/dev/apikey/OPENAI`. The tool never generates or rotates API keys itself, and `check` and `sync` have nothing to do for them. `get`, `copy`, `list` and `delete` work as for passwords.
+
+API keys may be live production keys, and `--env prod` is allowed for them. Unlike passwords, they are not limited to dev and test. Any program running as you can read them, and so can Claude Code, unattended and with no approval prompt. Give every stored key only the permissions it needs, and set a spending cap wherever the service offers one.
+
+`list` prints one line per entry, `key<TAB>date<TAB>label`, for every kind. ClipGrid's password panel reads that output, so its format is kept stable.
 
 `set`, `sync` and `check` on a key that does not exist exit 3 and show the `add` command to use. `add` on a key that exists exits 2 and points to `set`.
 
