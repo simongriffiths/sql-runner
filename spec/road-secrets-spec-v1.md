@@ -1,22 +1,23 @@
 # road-secrets Specification
 
-**Version:** 1.6 (draft)
-**Date:** 2026-11-27
+**Version:** 1.7 (draft)
+**Date:** 2026-11-28
 **Repository:** `sql-runner`
-**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Open questions are in Section 16.
+**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.6 is built. The `apikey` kind added in 1.7 is specified but not built yet. Open questions are in Section 16.
 
 ---
 
 ## 1. Purpose
 
-`road-secrets` is a per-user command-line tool that generates, stores and applies passwords for ROAD development and test environments.
+`road-secrets` is a per-user command-line tool that generates, stores and applies passwords for ROAD development and test environments. It also stores API keys.
 
 It solves one problem. Passwords for database users and road-kit principals are set by hand and then forgotten. The tool generates every password itself and keeps it in the macOS Keychain. Nobody needs to choose or remember a password again.
 
-It manages two kinds of credential:
+It manages three kinds of credential:
 
 - **Database users.** These are the users behind SQLcl saved connections. The tool changes the password in the database, stores it in the Keychain and re-saves every SQLcl connection that logs in as that user.
 - **road-kit principals.** These are scaffold login users in `ROAD_PRINCIPALS`. The tool stores the password in the Keychain, applies it through the app's existing `bin/set-principal-password.sh` and writes it into the app's `config/local.env`.
+- **API keys.** These are keys issued by outside services, such as OpenAI. The tool does not generate them or apply them anywhere. It only stores the value it is given, so that scripts and Claude Code can read it with `get`. Today they are kept in Apple Notes.
 
 The Keychain is the master copy. SQLcl's saved connections and each app's `config/local.env` are copies that the tool keeps up to date.
 
@@ -26,17 +27,18 @@ The Keychain is the master copy. SQLcl's saved connections and each app's `confi
 
 ### 2.1 In scope
 
-- Development and test environments only
+- Development and test environments only, except for API keys (Section 3, item 11)
 - macOS on Apple silicon, running in a logged-in desktop session
 - Unattended use by Claude Code running in the Claude desktop app on the same Mac
 - Database users reached through SQLcl saved connections, including users that several saved connections share and proxy logins of the form `USER[SCHEMA]` (Section 3, item 7)
 - road-kit principals set through `bin/set-principal-password.sh`
+- API keys for outside services, including live production keys (Section 3, item 11)
 - Several databases, each reached through its own wallet and TNS name
 - The ADMIN user of a database that serves no production environment (Section 3, item 6)
 
 ### 2.2 Out of scope
 
-- **Production.** The tool refuses to create any entry whose environment is `prod`, any entry for a user that a production environment logs in as, and any ADMIN entry for a database that serves a production environment. Production passwords are never stored.
+- **Production passwords.** For `db` and `principal` keys, the tool refuses to create any entry whose environment is `prod`, any entry for a user that a production environment logs in as, and any ADMIN entry for a database that serves a production environment. Production passwords are never stored. API keys are the one exception (Section 3, item 11).
 - iCloud sync, or sync of any other kind
 - Export and import
 - Linux, Windows and SSH-only sessions. An SSH session may be unable to read the Keychain. The tool must fail with a clear message in that case (Section 9.3).
@@ -50,7 +52,7 @@ The Keychain is the master copy. SQLcl's saved connections and each app's `confi
 These facts shaped the design. Do not change the design without revisiting them.
 
 1. **SQLcl's saved-password store is only obfuscated.** Unattended connection by name requires an auto-login wallet. Any process running as the user can recover the password. The tool does not try to fix that. It treats SQLcl's store as a convenience copy.
-2. **The Keychain cannot protect against processes running as the user either.** Unattended Claude Code runs must be able to read passwords. No lock or prompt can stand in their way. Security comes from three other measures: every managed password is for dev or test, every account has least privilege, and production passwords are never stored.
+2. **The Keychain cannot protect against processes running as the user either.** Unattended Claude Code runs must be able to read passwords. No lock or prompt can stand in their way. Security comes from three other measures: every managed password is for dev or test, every account has least privilege, and production passwords are never stored. API keys are the one exception to the first and third measures (item 11).
 3. **Passwords must never appear on a command line.** Command-line arguments are visible through `ps` and land in shell history. This rule already governs `run-sql.sh` and `set-principal-password.sh`. It is why the tool is a compiled Swift binary that calls the Keychain API directly, and why it never shells out to `security add-generic-password -w`.
 4. **Passwords must never reach a log.** `run-sql.sh` logs live under `logs/` and are tracked in git. The tool never runs password-bearing SQL through `run-sql.sh`. It drives SQLcl itself, with echo off, and scrubs SQLcl's output before showing it.
 5. **The binary's identity must be stable.** Each Keychain entry carries an access list naming the programs that can read it without a prompt. macOS identifies a program by its code signature, and a byte-identical copy at another path is trusted too. The binary has an ad-hoc signature, so every rebuild gives it a new identity (Section 9.2). It lives at one fixed per-user path, outside every repository.
@@ -59,6 +61,7 @@ These facts shaped the design. Do not change the design without revisiting them.
 8. **road-atlas is the source of truth for where things run.** `environments.conf` says which app and environment runs on which database, schema, connection and ORDS host. `databases.conf` lists the databases. The tool reads both at run time and does not keep its own copy. It finds road-atlas at `$ROAD_ATLAS`, or else at `~/Projects/road-atlas`. Any check that needs road-atlas fails closed: if the files cannot be read, the tool refuses (exit 6).
 9. **`config/local.env` is where the test scripts read the principal password (road-atlas `D-03`).** `get-test-token.sh`, `run-endpoint-tests.sh` and `run-browser-smoke.sh` read `ROAD_TEST_PASSWORD` from it. The tool does not change those scripts. It writes the new password into `config/local.env` in the same run that changes it, which is the "same sitting" rule `D-03` already states.
 10. **Changing a principal's password logs it out everywhere (road-atlas `F-09`).** `set-principal-password.sh` updates `credentials_changed_at`, the global-logout epoch. Every live session for that principal ends.
+11. **API keys may be live production keys (decided by Simon, 2026-11-28).** This is a deliberate exception to the production rule in Section 2.2 and item 2. The value of an `apikey` entry may be a live key with access to paid services. Any process running as the user can read it, including unattended Claude Code runs, and no approval rule stands in the way. Section 11's approval gate covers only ADMIN. The choice is to let Claude read API keys freely. The protection therefore has to come from the keys themselves. Each key should have least privilege and, where the service allows it, a spending cap. The README must say so. The production guard still applies in full to `db` and `principal` keys.
 
 ---
 
@@ -90,12 +93,12 @@ road/<app>/<env>/<kind>/<NAME>
 
 | Segment | Rule | Example |
 |---|---|---|
-| `app` | Lowercase letters, digits and hyphens. The app's repository name. For an ADMIN entry, the database name instead (Section 5.5). | `road-cal` |
-| `env` | Lowercase letters, digits and hyphens. Must not be `prod`. | `dev` |
-| `kind` | `db` or `principal` | `principal` |
-| `NAME` | The database user name or principal subject. Uppercase letters, digits and `_ . @ $ # -`. | `ALICE` |
+| `app` | Lowercase letters, digits and hyphens. The app's repository name. For an ADMIN entry, the database name instead (Section 5.5). For an API key that no single app owns, `shared`. | `road-cal` |
+| `env` | Lowercase letters, digits and hyphens. Must not be `prod`, except for `apikey` keys. | `dev` |
+| `kind` | `db`, `principal` or `apikey` | `principal` |
+| `NAME` | The database user name, the principal subject, or a name for the API key. Uppercase letters, digits and `_ . @ $ # -`. | `ALICE` |
 
-A key that breaks any rule is rejected with exit 2, except that a key whose `env` is `prod` is refused with exit 6 as soon as it is read (Section 5.7). In particular, lowercase letters in `NAME` are rejected, not converted. Each entry therefore has exactly one spelling, which the approval rules in Section 11 rely on.
+A key that breaks any rule is rejected with exit 2, except that a `db` or `principal` key whose `env` is `prod` is refused with exit 6 as soon as it is read (Section 5.7). An `apikey` key may have `env` `prod`. In particular, lowercase letters in `NAME` are rejected, not converted. Each entry therefore has exactly one spelling, which the approval rules in Section 11 rely on.
 
 Examples:
 
@@ -103,6 +106,8 @@ Examples:
 road/road-cal/dev/db/ROAD_CAL_SCHEMA
 road/road-cal/dev/principal/ALICE
 road/roadkitdb/dev/db/ADMIN
+road/shared/dev/apikey/OPENAI
+road/road-blogger/prod/apikey/AUTH0_MGMT
 ```
 
 ### 5.2 Mapping to the Keychain
@@ -136,6 +141,12 @@ For a `principal` entry:
   "ords_url": "https://example.adb.uk-london-1.oraclecloudapps.com/ords" }
 ```
 
+For an `apikey` entry:
+
+```json
+{ "set_at": "2026-11-28T10:00:00Z", "note": "OpenAI, project road-dev, spend cap $20" }
+```
+
 | Field | Meaning |
 |---|---|
 | `db` | The database name, derived from `tns` (Section 5.6) |
@@ -144,12 +155,13 @@ For a `principal` entry:
 | `tns` | The TNS name (the alias in the wallet's `tnsnames.ora`) |
 | `project` | The app's project root, where `config/local.env` lives |
 | `ords_url` | The ORDS base URL for the app and environment |
+| `note` | Optional free text about an API key, such as its service and account. Never the key's value. |
 
 All of these are supplied or derived the first time a key is set and reused afterwards. Several databases are therefore supported with no shared configuration file of the tool's own.
 
 ### 5.4 Previous values
 
-While a change is in progress, the old password is kept as a separate item:
+For `db` and `principal` keys, while a change is in progress, the old password is kept as a separate item:
 
 - Service `road-previous/<app>/<env>/<kind>`, same account.
 
@@ -165,9 +177,11 @@ The database name is the TNS name with its service suffix (`_high`, `_medium`, `
 
 ### 5.7 Production guard
 
+The guard applies to `db` and `principal` keys. It does not apply to `apikey` keys, which may be for production (Section 3, item 11) and touch no database.
+
 Before `set` changes anything, it reads `environments.conf` and refuses with exit 6 when any of these is true:
 
-- The key's `env` is `prod`.
+- The key's `env` is `prod`, and its kind is `db` or `principal`.
 - The key is an ADMIN key, and any `env` line with environment `prod` names the key's database.
 - Any `env` line with environment `prod` names the key's `NAME` as its schema, or names one of the discovered connections as its connection.
 - road-atlas cannot be read.
@@ -218,12 +232,12 @@ Every everyday command (`set`, `sync`, `get`, `copy`, `check` and `delete`) take
 |---|---|
 | `init` | Check that the tool can use the login keychain |
 | `list [prefix] [--all]` | List keys. Never shows passwords. |
-| `add --app <app> --env <env> --kind <db\|principal> --name <NAME> [details]` | Create a new entry and set its first password |
-| `set <key>` | Generate a new password for an existing entry and apply it everywhere |
-| `sync <key>` | Push the Keychain password into every copy: SQLcl for `db`, `config/local.env` for `principal` |
+| `add --app <app> --env <env> --kind <db\|principal\|apikey> --name <NAME> [details]` | Create a new entry and set its first password, or store an API key |
+| `set <key>` | Generate a new password for an existing entry and apply it everywhere. For an API key, replace the stored value. |
+| `sync <key>` | Push the Keychain password into every copy: SQLcl for `db`, `config/local.env` for `principal`. Nothing for `apikey`. |
 | `get <key>` | Print the password to standard output |
 | `copy <key>` | Put the password on the clipboard |
-| `check <key>` | Prove the stored password works |
+| `check <key>` | Prove the stored password works. Nothing for `apikey`. |
 | `delete <key> [--yes]` | Remove the entry and any previous item |
 
 ### 7.1 `init`
@@ -248,11 +262,13 @@ The fields are key, date set and label, separated by tabs. A prefix narrows the 
 
 Arguments:
 
-- `--app`, `--env`, `--kind` and `--name`: the key's parts. All four are required. `--kind` must be `db` or `principal`, and the tool never guesses it. The parts are checked by the rules in Section 5.1. A lowercase `NAME` is rejected (exit 2), and `env` `prod` is refused (exit 6).
+- `--app`, `--env`, `--kind` and `--name`: the key's parts. All four are required. `--kind` must be `db`, `principal` or `apikey`, and the tool never guesses it. The parts are checked by the rules in Section 5.1. A lowercase `NAME` is rejected (exit 2). `env` `prod` is refused (exit 6), except for `apikey`.
 - For a `db` key, `--connection <name>`, `--wallet <zip|dir>` and `--tns <name>` are all required. They name one SQLcl saved connection that logs in as the user, the wallet and the TNS name. Optional: `--via-admin` (Section 7.4, step 7) and `--yes` (Section 7.4, step 4).
 - For a `principal` key, these are optional: `--project <path>` (Section 7.5) and `--ords-url <url>`. If `--ords-url` is absent, the tool derives the URL from road-atlas: the `env` line for the key's app and environment names a database, and that database's `host` line gives `<host>/ords`. If road-atlas has no host for it, the URL is left unset.
 
-Options that belong to the other kind are refused (exit 2).
+- For an `apikey` key, `--note <text>` is optional. It is stored in the metadata (Section 5.3). It must not hold the value.
+
+Options that belong to another kind are refused (exit 2).
 
 Steps:
 
@@ -262,6 +278,7 @@ Steps:
    - Without `--via-admin`, read the user's current password from standard input. Print no prompt, and turn echo off when standard input is a terminal, so that the password can be piped in. If standard input is empty, exit 2 with a message suggesting `--via-admin`. This is also how the ADMIN entry for a database is first adopted.
    - Then follow Section 7.4 from step 1, using the details given.
 4. **For a `principal` key:** follow Section 7.5 from step 1.
+   **For an `apikey` key:** follow Section 7.5a.
 5. On success, print the key on standard output, as `list` would print it. Progress and warnings go to standard error.
 
 ### 7.4 `set` for a `db` key
@@ -314,17 +331,35 @@ Steps:
 7. **Update `config/local.env`** (Section 7.12).
 8. Delete the previous item and print a one-line success message.
 
+### 7.5a API keys: `add` and `set`
+
+An `apikey` entry holds a value supplied by the user. The tool never generates, rotates or applies it.
+
+**Reading the value.** `add` and `set` read the value from standard input, never from an argument:
+
+- Print no prompt, and turn echo off when standard input is a terminal, so the value can be piped in.
+- Read all of standard input. Remove one trailing newline (`\n`, or `\r\n`) if there is one. Remove nothing else, so spaces and other characters are kept exactly.
+- If nothing is left, exit 2 and change nothing.
+
+**`add`:** store the value as a new entry, with metadata `set_at` and, if given, `note`. Print the key on standard output.
+
+**`set <key>`:** replace the stored value with the one read from standard input, and update `set_at`. Keep the `note`. This is how an API key is rotated by hand, after a new key has been issued by the service. There is no previous item, because there is nothing else to change.
+
+Neither command applies the production guard, contacts the service, or tests the key.
+
 ### 7.6 `sync <key>`
 
 For a `db` key, it discovers the connections again (Section 7.4, step 4), re-saves each with the Keychain password using the method in Section 8.1, then runs `connmgr test` on each and reports any that fail.
 
 For a `principal` key, it updates `config/local.env` (Section 7.12), in the project folder found as in Section 7.5.
 
+For an `apikey` key, it prints `nothing to sync for apikey` and exits 0.
+
 Use `sync` on a new Mac, after reinstalling SQLcl, after adding a saved connection for a user the tool already manages, or after a `set` that ended with a copy failing.
 
 ### 7.7 `get <key>`
 
-Prints the password followed by a newline, and nothing else, to standard output. This is for scripts and test runners. Exit 3 if the key does not exist.
+Prints the password or API key followed by a newline, and nothing else, to standard output. This is for scripts and test runners. Exit 3 if the key does not exist.
 
 ### 7.8 `copy <key>`
 
@@ -348,6 +383,8 @@ Puts the password on the clipboard using `NSPasteboard`. Prints `copied <key>` t
 
    A 200 response containing `access_token` passes. A 404 means the scaffold login is not deployed. That happens when the app is configured for external OIDC (an outside identity provider such as Auth0). Report that and exit 5. If the entry has no `ords_url`, report "skipped: no ORDS URL stored for this key".
 2. If `config/local.env` names this principal (Section 7.12), confirm that its `ROAD_TEST_PASSWORD` equals the Keychain password, without printing either.
+
+**For `apikey` keys,** it prints `nothing to check for apikey` and exits 0. The tool cannot tell whether a key still works without calling the service.
 
 ### 7.10 `delete <key> [--yes]`
 
@@ -380,7 +417,7 @@ Removes the entry and any previous item. Asks for confirmation unless `--yes` is
 
 - Run SQLcl as a child process using `Process`. Write commands to its standard input. Never put a password in its argument list.
 - The first lines written are `set echo off`, `set feedback on` and `set define off`. Feedback must stay on. Spike S2 showed that with `set feedback off`, a failed `conn` prints nothing at all, and SQLcl still exits 0.
-- Capture standard output and standard error together. Before showing any output, replace every occurrence of the old or new password with `********`. When the ADMIN password is used, replace that as well.
+- Capture standard output and standard error together. Before showing any output, replace every occurrence of the old or new password with `********`. When the ADMIN password is used, replace that as well. Any API key value the tool handles is replaced in the same way, in every message it prints.
 - Use `$SQLCL_BIN` if it is set. Otherwise use `sql` from `PATH`. Pass the environment through. Do not set `TNS_ADMIN` (Section 8.1).
 - Run `show user` after every `conn`. If it does not report the expected user, the connect failed, even if nothing else says so.
 - Treat any of these as failure:
@@ -462,6 +499,8 @@ The script must pass the repository's `make lint` (`bash -n` and `shellcheck`).
 
 - **sql-runner `README.md`:** add a short "Passwords" section covering installation and the commands.
 - **`skills/sql-runner/SKILL.md`:** add a rule. When a script or test needs a dev or test password, get it with `road-secrets get <key>` and pass it on through standard input or an environment variable. Never echo it, never write it to a file in a repository, and never ask the user for it. Never create or change an entry for `prod`. Always call the tool as `road-secrets`, never by its full path, and always write keys exactly as `list` prints them. Create a new entry with `add`, never by guessing a key for `set`.
+- **README, for API keys:** describe the `apikey` kind and how to add one by piping the value in. Advise that every stored API key should have least privilege and, where the service allows it, a spending cap, because Claude Code may read it unattended with no approval prompt (Section 3, item 11).
+- **`skills/sql-runner/SKILL.md`, for API keys:** add `apikey` to the kinds `add` accepts. Say that an API key is read with `road-secrets get <key>`, passed on through standard input or an environment variable and never echoed.
 - **Approval gate for ADMIN work:** document in the README that the user should add these rules to the `ask` list in `~/.claude/settings.json`. That file applies to every project, and the Code tab of the desktop app reads it too.
 
   ```json
@@ -508,7 +547,7 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
 
 ## 13. Tests
 
-- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing.
+- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing. For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
 - **Integration checklist (manual, recorded in `docs/journal/`):**
   1. `init` succeeds, and a second `init` succeeds too. Neither leaves an item behind.
   2. `add` roadkitdb's ADMIN, piping its current password on standard input. Rotate it with `set <key>`, then run `check`. All succeed.
@@ -526,6 +565,7 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
   13. `list`, `copy` and `delete` behave as specified.
   14. `add` for any key with environment `prod` exits 6, and `add` for the schema of a prod `env` line exits 6.
   15. `ps` during `set` shows no password in any argument list.
+  16. `add` a throwaway `apikey` from standard input, `get` it back unchanged, replace it with `set`, then `delete` it.
 
 ---
 
@@ -562,6 +602,16 @@ These are not part of the build.
 3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.9).
 
 ---
+
+## Changes in 1.7
+
+- A new kind, `apikey`, stores API keys for outside services, for example `road/shared/dev/apikey/OPENAI`. `app` may be `shared` for a key that no single app owns (Sections 1, 5.1).
+- `add --kind apikey` imports the value from standard input, with no prompt and no echo. It removes one trailing newline only, and empty input exits 2. An optional `--note` is stored in metadata, never the value (Sections 5.3, 7.3, 7.5a).
+- `set` on an `apikey` key replaces the value from standard input. Nothing is generated or rotated. `check` and `sync` print that there is nothing to do and exit 0 (Sections 7.5a, 7.6, 7.9).
+- `list`, `get`, `copy` and `delete` work for `apikey` as for the other kinds.
+- `apikey` keys may have `env` `prod` and may hold live keys. This is a deliberate exception chosen by Simon: Claude Code may read them unattended with no approval prompt. The production refusal still applies to `db` and `principal` keys (Sections 2, 3 item 11, 5.7).
+- API key values are scrubbed from output like passwords (Section 8).
+- The README must advise least-privilege, spend-capped keys (Section 11). Tests for `apikey` are listed in Section 13.
 
 ## Changes in 1.6
 
