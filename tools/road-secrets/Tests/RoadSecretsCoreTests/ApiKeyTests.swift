@@ -173,3 +173,26 @@ import Testing
         }
     }
 }
+
+@Suite struct VersionTests {
+    @Test func formatsWithAndWithoutABuildStamp() throws {
+        #expect(Version.line(BuildStamp(commit: "d5cb8ee", date: "2026-11-28T23:20Z"))
+                == "road-secrets \(Version.semver) (d5cb8ee, built 2026-11-28T23:20Z)")
+        #expect(Version.line(BuildStamp(commit: "d5cb8ee-dirty", date: "2026-11-28T23:20Z"))
+                == "road-secrets \(Version.semver) (d5cb8ee-dirty, built 2026-11-28T23:20Z)")
+        #expect(Version.line(nil) == "road-secrets \(Version.semver) (unknown commit, dev build)")
+        let parts = Version.semver.split(separator: ".")
+        #expect(parts.count == 3 && parts.allSatisfy { Int($0) != nil })
+    }
+
+    @Test(arguments: ["version", "--version"])
+    func printsOneLineToStandardOutput(_ command: String) throws {
+        let h = try Harness()
+        let app = h.app()
+        app.build = BuildStamp(commit: "abc1234", date: "2026-11-28T23:20Z")
+        #expect(app.main([command]) == 0)
+        #expect(h.out == ["road-secrets \(Version.semver) (abc1234, built 2026-11-28T23:20Z)"])
+        #expect(h.err.isEmpty)
+        #expect(app.main([command, "extra"]) == 2)
+    }
+}

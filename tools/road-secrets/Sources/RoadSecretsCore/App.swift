@@ -93,6 +93,7 @@ public final class App {
           copy <key>              put it on the clipboard, marked concealed
           check <key>             prove the stored password works
           delete <key> [--yes]    remove the entry
+          version, --version      print the version, commit and build time
 
         <key> is written exactly as list prints it: road/<app>/<env>/<db|principal|apikey>/<NAME>.
 
@@ -113,6 +114,9 @@ public final class App {
         The project folder defaults to the stored one, else $ROAD_PROJECTS/<app>,
         else ~/Projects/<app>.
         """
+
+    /// Commit and build time, when the binary was built by scripts/build-release.sh.
+    public var build: BuildStamp?
 
     /// API key values handled in this run. Masked in every error message (spec Section 8).
     var handledValues: [String] = []
@@ -203,6 +207,11 @@ public final class App {
         case "delete":
             let a = try Arguments(rest, flags: ["yes"], values: [])
             try delete(try oneKey(a), yes: a.flags.contains("yes"))
+        case "version", "--version":
+            guard try Arguments(rest, flags: [], values: []).positionals.isEmpty else {
+                throw RoadError(.usage, "version takes no arguments")
+            }
+            d.out(Version.line(build))
         case "help", "-h", "--help":
             d.out(App.usage)
         default:

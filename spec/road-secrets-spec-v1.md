@@ -239,6 +239,7 @@ Every everyday command (`set`, `sync`, `get`, `copy`, `check` and `delete`) take
 | `copy <key>` | Put the password on the clipboard |
 | `check <key>` | Prove the stored password works. Nothing for `apikey`. |
 | `delete <key> [--yes]` | Remove the entry and any previous item |
+| `version`, `--version` | Print the version, the commit it was built from and the build time |
 
 ### 7.1 `init`
 
@@ -615,6 +616,7 @@ These are not part of the build.
 
 ## Changes in 1.9
 
+- `road-secrets --version` (or `version`) prints one line to standard output: `road-secrets <semver> (<short commit>[-dirty], built <UTC date>)`, for example `road-secrets 1.9.0 (d5cb8ee, built 2026-11-28T23:20Z)`. The semver is kept in one constant and matches the spec's version. `tools/road-secrets/scripts/build-release.sh` bakes in the commit and build time, and the installer and `make road-secrets-release` use it. A plain `swift build` shows `(unknown commit, dev build)`.
 - When `add` or `set` reads a value from standard input and standard input is a terminal, it now prints a prompt to standard error first: `Paste value for <key> (input hidden): ` for an API key, or `Current password for <key> (input hidden): ` when adopting a db user. Echo stays off, and a newline goes to standard error after Return. Piped input is unchanged and prints nothing (Sections 7.3, 7.5a).
 
 ## Changes in 1.8

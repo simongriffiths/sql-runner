@@ -1,9 +1,9 @@
-.PHONY: test lint smoke-history road-secrets-test
+.PHONY: test lint smoke-history road-secrets-test road-secrets-release
 
 test: lint smoke-history
 
 lint:
-	bash -n bin/*.sh test/*.sh skills/sql-runner/scripts/*.sh
+	bash -n bin/*.sh test/*.sh skills/sql-runner/scripts/*.sh tools/road-secrets/scripts/*.sh
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck bin/*.sh test/*.sh skills/sql-runner/scripts/*.sh; \
 	else \
@@ -18,3 +18,7 @@ smoke-history:
 # then runs the tests that were just built, never a stale copy.
 road-secrets-test:
 	cd tools/road-secrets && (swift build --build-tests >/dev/null 2>&1 || swift build --build-tests >/dev/null 2>&1 || swift build --build-tests) && swift test --skip-build
+
+# Release build with the commit and build time baked in, as the installer does. Prints the version.
+road-secrets-release:
+	tools/road-secrets/scripts/build-release.sh >/dev/null && tools/road-secrets/.build/release/road-secrets --version

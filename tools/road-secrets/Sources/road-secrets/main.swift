@@ -22,4 +22,12 @@ let dependencies = Dependencies(
     isLocalEnvIgnored: Dependencies.gitIgnored(runner: runner)
 )
 
-exit(App(dependencies).main(Array(CommandLine.arguments.dropFirst())))
+#if ROAD_SECRETS_BUILD_INFO
+let buildStamp: BuildStamp? = generatedBuildStamp
+#else
+let buildStamp: BuildStamp? = nil
+#endif
+
+let app = App(dependencies)
+app.build = buildStamp
+exit(app.main(Array(CommandLine.arguments.dropFirst())))

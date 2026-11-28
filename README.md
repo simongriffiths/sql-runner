@@ -192,7 +192,7 @@ It is a per-user tool for macOS, installed once per Mac. It is not copied into p
 bin/install-road-secrets.sh
 ```
 
-This builds the Swift package in `tools/road-secrets`, installs the binary at `~/.local/bin/road-secrets` and checks the login keychain. It needs Swift (`xcode-select --install`) and a road-atlas checkout at `~/Projects/road-atlas`, or wherever `ROAD_ATLAS` points.
+This builds the Swift package in `tools/road-secrets`, installs the binary at `~/.local/bin/road-secrets` and checks the login keychain. The build records its commit and time, so `road-secrets --version` shows which build is installed, for example `road-secrets 1.9.0 (d5cb8ee, built 2026-11-28T23:20Z)`. `make road-secrets-release` makes the same build without installing it. A plain `swift build` reports `(unknown commit, dev build)`. It needs Swift (`xcode-select --install`) and a road-atlas checkout at `~/Projects/road-atlas`, or wherever `ROAD_ATLAS` points.
 
 Every rebuild gives the binary a new identity. Afterwards, the first read of each Keychain item shows an "Always Allow" prompt on the Mac's screen. Click it once per item, and do not rebuild just before leaving an unattended run.
 
@@ -217,6 +217,7 @@ Every everyday command takes one argument: the key, exactly as `list` prints it.
 | `road-secrets copy <key>` | Puts the password on the clipboard, marked concealed so clipboard managers do not keep it |
 | `road-secrets check <key>` | Proves the stored password works |
 | `road-secrets delete <key> [--yes]` | Removes the entry. Changes nothing else. |
+| `road-secrets --version` | Shows the version, the commit it was built from and when |
 
 `add` never asks a question, and it prints the new key when it succeeds. `--kind` is required.
 

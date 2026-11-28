@@ -18,14 +18,10 @@ if ! command -v swift >/dev/null 2>&1 || ! swift --version >/dev/null 2>&1; then
   exit 1
 fi
 
-# 2. Build. The Command Line Tools toolchain sometimes fails a build with "plugin for module ...
-# not found", occasionally twice in a row; a later attempt succeeds, so try up to three times.
-echo "[INFO] Building road-secrets (swift build -c release)"
-if ! (cd "${PACKAGE_DIR}" && swift build -c release >/dev/null 2>&1) \
-  && ! (cd "${PACKAGE_DIR}" && swift build -c release >/dev/null 2>&1); then
-  (cd "${PACKAGE_DIR}" && swift build -c release)
-fi
-BUILT="$(cd "${PACKAGE_DIR}" && swift build -c release --show-bin-path)/road-secrets"
+# 2. Build, with the commit and build time baked in for --version. The script retries the
+# toolchain's intermittent "plugin for module ... not found" failure.
+echo "[INFO] Building road-secrets (tools/road-secrets/scripts/build-release.sh)"
+BUILT="$("${PACKAGE_DIR}/scripts/build-release.sh" | tail -n 1)"
 if [[ ! -x "${BUILT}" ]]; then
   echo "[ERROR] Build finished but ${BUILT} was not found" >&2
   exit 1
@@ -36,7 +32,7 @@ mkdir -p "${INSTALL_DIR}"
 cp "${BUILT}" "${TARGET}.new"
 chmod 755 "${TARGET}.new"
 mv -f "${TARGET}.new" "${TARGET}"
-echo "[INFO] Installed ${TARGET}"
+echo "[INFO] Installed ${TARGET}: $("${TARGET}" --version)"
 
 # 4. PATH.
 case ":${PATH}:" in
