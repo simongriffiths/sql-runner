@@ -184,7 +184,7 @@ bin/db-history-show.sh <run_id-or-prefix>
 
 ## Passwords
 
-`road-secrets` generates, stores and applies passwords for ROAD development and test environments. Nobody needs to choose or remember one. It keeps each password in the macOS login keychain and keeps the copies up to date: the database user's SQLcl saved connections, or a road-kit app's `config/local.env`. It refuses anything for production. The full design is in `spec/road-secrets-spec-v1.md`.
+`road-secrets` generates, stores and applies passwords for ROAD development and test environments. Nobody needs to choose or remember one. It also stores API keys for outside services. It keeps each password in the macOS login keychain and keeps the copies up to date: the database user's SQLcl saved connections, or a road-kit app's `config/local.env`. It refuses anything for production. The full design is in `spec/road-secrets-spec-v1.md`.
 
 It is a per-user tool for macOS, installed once per Mac. It is not copied into projects.
 
@@ -192,7 +192,7 @@ It is a per-user tool for macOS, installed once per Mac. It is not copied into p
 bin/install-road-secrets.sh
 ```
 
-This builds the Swift package in `tools/road-secrets`, installs the binary at `~/.local/bin/road-secrets` and checks the login keychain. It needs Swift (`xcode-select --install`) and a road-atlas checkout at `~/Projects/road-atlas`, or wherever `ROAD_ATLAS` points.
+This builds the Swift package in `tools/road-secrets`, installs the binary at `~/.local/bin/road-secrets` and checks the login keychain. The build records its commit and time, so `road-secrets --version` shows which build is installed, for example `road-secrets 1.9.0 (d5cb8ee, built 2026-11-28T23:20Z)`. `make road-secrets-release` makes the same build without installing it. A plain `swift build` reports `(unknown commit, dev build)`. It needs Swift (`xcode-select --install`) and a road-atlas checkout at `~/Projects/road-atlas`, or wherever `ROAD_ATLAS` points.
 
 Every rebuild gives the binary a new identity. Afterwards, the first read of each Keychain item shows an "Always Allow" prompt on the Mac's screen. Click it once per item, and do not rebuild just before leaving an unattended run.
 
@@ -202,19 +202,59 @@ Keys look like `road/<app>/<env>/<db|principal>/<NAME>`:
 road/road-kit/dev/principal/ADMIN    a road-kit scaffold login
 road/roadkitdb/dev/db/ADMIN          ADMIN of a database that serves no production
 road/livehub/dev/db/LIVEHUB_DEPLOY   a database user, with every saved connection that logs in as it
+road/shared/dev/apikey/OPENAI        an API key that no single app owns
 ```
+
+Every everyday command takes one argument: the key, exactly as `list` prints it. The commands work from any folder.
 
 | Command | What it does |
 |---|---|
 | `road-secrets list [prefix] [--all]` | Lists keys. Never shows passwords. |
-| `road-secrets set <key> [options]` | Generates a new password and applies it everywhere |
+| `road-secrets add --app <app> --env <env> --kind <db\|principal\|apikey> --name <NAME> [details]` | Creates a new entry and sets its first password, or stores an API key |
+| `road-secrets set <key>` | Generates a new password and applies it everywhere |
 | `road-secrets sync <key>` | Pushes the Keychain password into every copy |
 | `road-secrets get <key>` | Prints the password, for scripts |
-| `road-secrets copy <key>` | Puts the password on the clipboard |
+| `road-secrets copy <key>` | Puts the password on the clipboard, marked concealed so clipboard managers do not keep it |
 | `road-secrets check <key>` | Proves the stored password works |
 | `road-secrets delete <key> [--yes]` | Removes the entry. Changes nothing else. |
+| `road-secrets --version` | Shows the version, the commit it was built from and when |
 
-The first `set` for a database user needs `--connection <saved connection> --wallet <wallet zip or directory> --tns <TNS name>`. To adopt the user, either type its current password at the terminal, or use `--via-admin` once the database's ADMIN entry exists. `set` changes the password once and re-saves every saved connection that logs in as that user, including proxy logins. When there is more than one, it asks first, unless you pass `--yes`. Run it in a desktop session on the Mac, not over SSH.
+`add` never asks a question, and it prints the new key when it succeeds. `--kind` is required.
+
+To add a database user, give one saved connection that logs in as it, the wallet and the TNS name. Then do one of these:
+
+- Give the user's current password on standard input. At a terminal, you are prompted and your typing is hidden. If you pipe it in, nothing is printed.
+- Use `--via-admin`, once the database's ADMIN entry exists.
+
+```bash
+pbpaste | road-secrets add --app roadkitdb --env dev --kind db --name ADMIN \
+  --connection roadkit_admin --wallet ~/wallets/roadkitdb.zip --tns roadkitdb_medium
+```
+
+```bash
+road-secrets add --app livehub --env dev --kind db --name LIVEHUB_DEPLOY --via-admin --yes \
+  --connection livehub_av_acc --wallet ~/wallets/roadkitdb.zip --tns roadkitdb_medium
+```
+
+The password changes once, and every saved connection that logs in as that user is re-saved, proxy logins included. When there is more than one, pass `--yes`. Later, `road-secrets set <key>` rotates it, with everything else taken from the entry. `set` asks before re-saving several connections when you are at a terminal. Otherwise it needs `--yes`. Run it in a desktop session on the Mac, not over SSH.
+
+To add a road-kit principal, use `road-secrets add --app road-kit --env dev --kind principal --name ADMIN`. The app's folder is `$ROAD_PROJECTS/<app>`, or `~/Projects/<app>` if `ROAD_PROJECTS` is unset. Pass `--project <path>` if it is elsewhere. The folder is stored, so later commands find it from anywhere.
+
+### API keys
+
+To store an API key, pipe it in, or run the command at a terminal and paste it at the hidden prompt. The value is never an argument, nothing is echoed, and one trailing newline is removed. `--note` is optional and is stored beside the key, never in it.
+
+```bash
+pbpaste | road-secrets add --app shared --env dev --kind apikey --name OPENAI --note "OpenAI, project road-dev"
+```
+
+To replace a key after the service has issued a new one, use `pbpaste | road-secrets set road/shared/dev/apikey/OPENAI`. The tool never generates or rotates API keys itself, and `check` and `sync` have nothing to do for them. `get`, `copy`, `list` and `delete` work as for passwords.
+
+API keys may be live production keys, and `--env prod` is allowed for them. Unlike passwords, they are not limited to dev and test. Any program running as you can read them, and so can Claude Code, unattended and with no approval prompt. Give every stored key only the permissions it needs, and set a spending cap wherever the service offers one.
+
+`list` prints one line per entry, `key<TAB>date<TAB>label`, for every kind. ClipGrid's password panel reads that output, so its format is kept stable.
+
+`set`, `sync` and `check` on a key that does not exist exit 3 and show the `add` command to use. `add` on a key that exists exits 2 and points to `set`.
 
 ### Approval gate for ADMIN work
 

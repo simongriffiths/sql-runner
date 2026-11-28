@@ -1,22 +1,23 @@
 # road-secrets Specification
 
-**Version:** 1.5 (draft)
-**Date:** 2026-11-23
+**Version:** 1.9 (draft)
+**Date:** 2026-11-28
 **Repository:** `sql-runner`
-**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Open questions are in Section 16.
+**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.9 is built. Open questions are in Section 16.
 
 ---
 
 ## 1. Purpose
 
-`road-secrets` is a per-user command-line tool that generates, stores and applies passwords for ROAD development and test environments.
+`road-secrets` is a per-user command-line tool that generates, stores and applies passwords for ROAD development and test environments. It also stores API keys.
 
 It solves one problem. Passwords for database users and road-kit principals are set by hand and then forgotten. The tool generates every password itself and keeps it in the macOS Keychain. Nobody needs to choose or remember a password again.
 
-It manages two kinds of credential:
+It manages three kinds of credential:
 
 - **Database users.** These are the users behind SQLcl saved connections. The tool changes the password in the database, stores it in the Keychain and re-saves every SQLcl connection that logs in as that user.
 - **road-kit principals.** These are scaffold login users in `ROAD_PRINCIPALS`. The tool stores the password in the Keychain, applies it through the app's existing `bin/set-principal-password.sh` and writes it into the app's `config/local.env`.
+- **API keys.** These are keys issued by outside services, such as OpenAI. The tool does not generate them or apply them anywhere. It only stores the value it is given, so that scripts and Claude Code can read it with `get`. Today they are kept in Apple Notes.
 
 The Keychain is the master copy. SQLcl's saved connections and each app's `config/local.env` are copies that the tool keeps up to date.
 
@@ -26,17 +27,18 @@ The Keychain is the master copy. SQLcl's saved connections and each app's `confi
 
 ### 2.1 In scope
 
-- Development and test environments only
+- Development and test environments only, except for API keys (Section 3, item 11)
 - macOS on Apple silicon, running in a logged-in desktop session
 - Unattended use by Claude Code running in the Claude desktop app on the same Mac
 - Database users reached through SQLcl saved connections, including users that several saved connections share and proxy logins of the form `USER[SCHEMA]` (Section 3, item 7)
 - road-kit principals set through `bin/set-principal-password.sh`
+- API keys for outside services, including live production keys (Section 3, item 11)
 - Several databases, each reached through its own wallet and TNS name
 - The ADMIN user of a database that serves no production environment (Section 3, item 6)
 
 ### 2.2 Out of scope
 
-- **Production.** The tool refuses to create any entry whose environment is `prod`, any entry for a user that a production environment logs in as, and any ADMIN entry for a database that serves a production environment. Production passwords are never stored.
+- **Production passwords.** For `db` and `principal` keys, the tool refuses to create any entry whose environment is `prod`, any entry for a user that a production environment logs in as, and any ADMIN entry for a database that serves a production environment. Production passwords are never stored. API keys are the one exception (Section 3, item 11).
 - iCloud sync, or sync of any other kind
 - Export and import
 - Linux, Windows and SSH-only sessions. An SSH session may be unable to read the Keychain. The tool must fail with a clear message in that case (Section 9.3).
@@ -50,7 +52,7 @@ The Keychain is the master copy. SQLcl's saved connections and each app's `confi
 These facts shaped the design. Do not change the design without revisiting them.
 
 1. **SQLcl's saved-password store is only obfuscated.** Unattended connection by name requires an auto-login wallet. Any process running as the user can recover the password. The tool does not try to fix that. It treats SQLcl's store as a convenience copy.
-2. **The Keychain cannot protect against processes running as the user either.** Unattended Claude Code runs must be able to read passwords. No lock or prompt can stand in their way. Security comes from three other measures: every managed password is for dev or test, every account has least privilege, and production passwords are never stored.
+2. **The Keychain cannot protect against processes running as the user either.** Unattended Claude Code runs must be able to read passwords. No lock or prompt can stand in their way. Security comes from three other measures: every managed password is for dev or test, every account has least privilege, and production passwords are never stored. API keys are the one exception to the first and third measures (item 11).
 3. **Passwords must never appear on a command line.** Command-line arguments are visible through `ps` and land in shell history. This rule already governs `run-sql.sh` and `set-principal-password.sh`. It is why the tool is a compiled Swift binary that calls the Keychain API directly, and why it never shells out to `security add-generic-password -w`.
 4. **Passwords must never reach a log.** `run-sql.sh` logs live under `logs/` and are tracked in git. The tool never runs password-bearing SQL through `run-sql.sh`. It drives SQLcl itself, with echo off, and scrubs SQLcl's output before showing it.
 5. **The binary's identity must be stable.** Each Keychain entry carries an access list naming the programs that can read it without a prompt. macOS identifies a program by its code signature, and a byte-identical copy at another path is trusted too. The binary has an ad-hoc signature, so every rebuild gives it a new identity (Section 9.2). It lives at one fixed per-user path, outside every repository.
@@ -59,6 +61,7 @@ These facts shaped the design. Do not change the design without revisiting them.
 8. **road-atlas is the source of truth for where things run.** `environments.conf` says which app and environment runs on which database, schema, connection and ORDS host. `databases.conf` lists the databases. The tool reads both at run time and does not keep its own copy. It finds road-atlas at `$ROAD_ATLAS`, or else at `~/Projects/road-atlas`. Any check that needs road-atlas fails closed: if the files cannot be read, the tool refuses (exit 6).
 9. **`config/local.env` is where the test scripts read the principal password (road-atlas `D-03`).** `get-test-token.sh`, `run-endpoint-tests.sh` and `run-browser-smoke.sh` read `ROAD_TEST_PASSWORD` from it. The tool does not change those scripts. It writes the new password into `config/local.env` in the same run that changes it, which is the "same sitting" rule `D-03` already states.
 10. **Changing a principal's password logs it out everywhere (road-atlas `F-09`).** `set-principal-password.sh` updates `credentials_changed_at`, the global-logout epoch. Every live session for that principal ends.
+11. **API keys may be live production keys (decided by Simon, 2026-11-28).** This is a deliberate exception to the production rule in Section 2.2 and item 2. The value of an `apikey` entry may be a live key with access to paid services. Any process running as the user can read it, including unattended Claude Code runs, and no approval rule stands in the way. Section 11's approval gate covers only ADMIN. The choice is to let Claude read API keys freely. The protection therefore has to come from the keys themselves. Each key should have least privilege and, where the service allows it, a spending cap. The README must say so. The production guard still applies in full to `db` and `principal` keys.
 
 ---
 
@@ -90,12 +93,12 @@ road/<app>/<env>/<kind>/<NAME>
 
 | Segment | Rule | Example |
 |---|---|---|
-| `app` | Lowercase letters, digits and hyphens. The app's repository name. For an ADMIN entry, the database name instead (Section 5.5). | `road-cal` |
-| `env` | Lowercase letters, digits and hyphens. Must not be `prod`. | `dev` |
-| `kind` | `db` or `principal` | `principal` |
-| `NAME` | The database user name or principal subject. Uppercase letters, digits and `_ . @ $ # -`. | `ALICE` |
+| `app` | Lowercase letters, digits and hyphens. The app's repository name. For an ADMIN entry, the database name instead (Section 5.5). For an API key that no single app owns, `shared`. | `road-cal` |
+| `env` | Lowercase letters, digits and hyphens. Must not be `prod`, except for `apikey` keys. | `dev` |
+| `kind` | `db`, `principal` or `apikey` | `principal` |
+| `NAME` | The database user name, the principal subject, or a name for the API key. Uppercase letters, digits and `_ . @ $ # -`. | `ALICE` |
 
-A key that breaks any rule is rejected with exit 2. In particular, lowercase letters in `NAME` are rejected, not converted. Each entry therefore has exactly one spelling, which the approval rules in Section 11 rely on.
+A key that breaks any rule is rejected with exit 2, except that a `db` or `principal` key whose `env` is `prod` is refused with exit 6 as soon as it is read (Section 5.7). An `apikey` key may have `env` `prod`. In particular, lowercase letters in `NAME` are rejected, not converted. Each entry therefore has exactly one spelling, which the approval rules in Section 11 rely on.
 
 Examples:
 
@@ -103,6 +106,8 @@ Examples:
 road/road-cal/dev/db/ROAD_CAL_SCHEMA
 road/road-cal/dev/principal/ALICE
 road/roadkitdb/dev/db/ADMIN
+road/shared/dev/apikey/OPENAI
+road/road-blogger/prod/apikey/AUTH0_MGMT
 ```
 
 ### 5.2 Mapping to the Keychain
@@ -136,20 +141,27 @@ For a `principal` entry:
   "ords_url": "https://example.adb.uk-london-1.oraclecloudapps.com/ords" }
 ```
 
+For an `apikey` entry:
+
+```json
+{ "set_at": "2026-11-28T10:00:00Z", "note": "OpenAI, project road-dev, spend cap $20" }
+```
+
 | Field | Meaning |
 |---|---|
 | `db` | The database name, derived from `tns` (Section 5.6) |
-| `sqlcl_connections` | Every SQLcl saved connection that logs in as this user on this database, found by discovery (Section 7.3, step 4). Recorded for information. Discovery runs again on every `set`, `sync` and `check`. |
+| `sqlcl_connections` | Every SQLcl saved connection that logs in as this user on this database, found by discovery (Section 7.4, step 4). Recorded for information. Discovery runs again on every `set`, `sync` and `check`. |
 | `wallet` | The wallet for that database: preferably the wallet zip, or else a wallet directory. Every SQLcl connect the tool makes with an explicit user and password uses `conn -cloudconfig` with this wallet (Section 8.1). |
 | `tns` | The TNS name (the alias in the wallet's `tnsnames.ora`) |
 | `project` | The app's project root, where `config/local.env` lives |
 | `ords_url` | The ORDS base URL for the app and environment |
+| `note` | Optional free text about an API key, such as its service and account. Never the key's value. |
 
 All of these are supplied or derived the first time a key is set and reused afterwards. Several databases are therefore supported with no shared configuration file of the tool's own.
 
 ### 5.4 Previous values
 
-While a change is in progress, the old password is kept as a separate item:
+For `db` and `principal` keys, while a change is in progress, the old password is kept as a separate item:
 
 - Service `road-previous/<app>/<env>/<kind>`, same account.
 
@@ -157,7 +169,7 @@ The previous item is deleted once the change succeeds. `list` hides previous ite
 
 ### 5.5 One ADMIN entry per database
 
-ADMIN belongs to a database, not to an app. An ADMIN key therefore uses the database name as its `app` segment, as in `road/roadkitdb/dev/db/ADMIN`. `set` refuses an ADMIN key whose `app` segment is not the database name derived from its TNS name (exit 2). Each database can thus have at most one ADMIN entry, and `--via-admin` (Section 7.3) finds it without ambiguity.
+ADMIN belongs to a database, not to an app. An ADMIN key therefore uses the database name as its `app` segment, as in `road/roadkitdb/dev/db/ADMIN`. `add` refuses an ADMIN key whose `app` segment is not the database name derived from its TNS name (exit 2). Each database can thus have at most one ADMIN entry, and `--via-admin` (Section 7.4) finds it without ambiguity.
 
 ### 5.6 Database names
 
@@ -165,9 +177,11 @@ The database name is the TNS name with its service suffix (`_high`, `_medium`, `
 
 ### 5.7 Production guard
 
+The guard applies to `db` and `principal` keys. It does not apply to `apikey` keys, which may be for production (Section 3, item 11) and touch no database.
+
 Before `set` changes anything, it reads `environments.conf` and refuses with exit 6 when any of these is true:
 
-- The key's `env` is `prod`.
+- The key's `env` is `prod`, and its kind is `db` or `principal`.
 - The key is an ADMIN key, and any `env` line with environment `prod` names the key's database.
 - Any `env` line with environment `prod` names the key's `NAME` as its schema, or names one of the discovered connections as its connection.
 - road-atlas cannot be read.
@@ -212,18 +226,20 @@ With the list sizes above there are about 2 billion possible passwords, or about
 
 ## 7. Commands
 
-All commands take a key as their main argument. Any line printed by `list` can be pasted into another command.
+Every everyday command (`set`, `sync`, `get`, `copy`, `check` and `delete`) takes exactly one argument: the key, written exactly as `list` prints it. Any line printed by `list` can be pasted after one of these commands. They work from any folder, and an existing key needs no other options. A new entry is created with `add`, which takes the key's parts as named arguments (Section 7.3).
 
 | Command | Purpose |
 |---|---|
 | `init` | Check that the tool can use the login keychain |
 | `list [prefix] [--all]` | List keys. Never shows passwords. |
-| `set <key> [options]` | Generate a new password and apply it everywhere |
-| `sync <key>` | Push the Keychain password into every copy: SQLcl for `db`, `config/local.env` for `principal` |
+| `add --app <app> --env <env> --kind <db\|principal\|apikey> --name <NAME> [details]` | Create a new entry and set its first password, or store an API key |
+| `set <key>` | Generate a new password for an existing entry and apply it everywhere. For an API key, replace the stored value. |
+| `sync <key>` | Push the Keychain password into every copy: SQLcl for `db`, `config/local.env` for `principal`. Nothing for `apikey`. |
 | `get <key>` | Print the password to standard output |
 | `copy <key>` | Put the password on the clipboard |
-| `check <key>` | Prove the stored password works |
+| `check <key>` | Prove the stored password works. Nothing for `apikey`. |
 | `delete <key> [--yes]` | Remove the entry and any previous item |
+| `version`, `--version` | Print the version, the commit it was built from and the build time |
 
 ### 7.1 `init`
 
@@ -241,64 +257,126 @@ road/road-cal/dev/db/ROAD_CAL_SCHEMA	2026-11-21	road-cal dev db ROAD_CAL_SCHEMA
 
 The fields are key, date set and label, separated by tabs. A prefix narrows the output. For example, `list road/road-cal/dev` shows only road-cal's dev entries. `--all` also shows previous items, marked `(previous)`.
 
-### 7.3 `set` for a `db` key
+**This output is an interface.** ClipGrid's password panel runs `list` and then `copy` on the key it shows, so the format must stay stable:
 
-Options:
+- One line per entry, on standard output, sorted by key, with nothing else on standard output.
+- Exactly three fields separated by a tab: the key exactly as other commands accept it, the date set as `YYYY-MM-DD`, and the label `<app> <env> <kind> <NAME>`.
+- The same format for every kind, `apikey` included.
+- Only with `--all`, a previous item adds a fourth field, `(previous)`.
+- Never a password or API key value.
 
-- `--connection <name>`, `--wallet <path>` and `--tns <name>`: one SQLcl saved connection that logs in as the user, the wallet (a zip, or a directory) and the TNS name. All three are required the first time a key is set. On later runs they are taken from the entry's metadata.
-- `--via-admin`: change the password as ADMIN on the same database (see step 6).
+A change to this format is a breaking change, and ClipGrid must change with it.
+
+### 7.3 `add`
+
+`add` creates an entry that does not exist yet, then sets its first password. It never asks a question, so it can run unattended.
+
+Arguments:
+
+- `--app`, `--env`, `--kind` and `--name`: the key's parts. All four are required. `--kind` must be `db`, `principal` or `apikey`, and the tool never guesses it. The parts are checked by the rules in Section 5.1. A lowercase `NAME` is rejected (exit 2). `env` `prod` is refused (exit 6), except for `apikey`.
+- For a `db` key, `--connection <name>`, `--wallet <zip|dir>` and `--tns <name>` are all required. They name one SQLcl saved connection that logs in as the user, the wallet and the TNS name. Optional: `--via-admin` (Section 7.4, step 7) and `--yes` (Section 7.4, step 4).
+- For a `principal` key, these are optional: `--project <path>` (Section 7.5) and `--ords-url <url>`. If `--ords-url` is absent, the tool derives the URL from road-atlas: the `env` line for the key's app and environment names a database, and that database's `host` line gives `<host>/ords`. If road-atlas has no host for it, the URL is left unset.
+
+- For an `apikey` key, `--note <text>` is optional. It is stored in the metadata (Section 5.3). It must not hold the value.
+
+Options that belong to another kind are refused (exit 2).
+
+Steps:
+
+1. Build the key from the parts and validate it (Section 5.1).
+2. If an entry for the key already exists, exit 2 with a message that points to `set <key>`.
+3. **For a `db` key:**
+   - Without `--via-admin`, read the user's current password from standard input. When standard input is a terminal, first print `Current password for <key> (input hidden): ` to standard error, read with echo off, then print a newline to standard error. When it is not a terminal, print nothing, so that the password can be piped in. If standard input is empty, exit 2 with a message suggesting `--via-admin`. This is also how the ADMIN entry for a database is first adopted.
+   - Then follow Section 7.4 from step 1, using the details given.
+4. **For a `principal` key:** follow Section 7.5 from step 1.
+   **For an `apikey` key:** follow Section 7.5a.
+5. On success, print the key on standard output, as `list` would print it. Progress and warnings go to standard error.
+
+### 7.4 `set` for a `db` key
+
+`set <key>` takes only the key. The connection, wallet and TNS name come from the entry's metadata. If there is no entry, exit 3 with a message that points to `add`.
+
+Options, for an existing key:
+
+- `--via-admin`: change the password as ADMIN on the same database (step 7). Use it when the stored password no longer works.
 - `--yes`: proceed without confirmation when more than one saved connection will be re-saved (step 4).
 
 Steps:
 
-1. **Resolve the connection.** Use the options, or else the entry's metadata. If neither exists, exit 2 with a message listing the missing options. Check that the wallet (a zip or a directory) exists and that its `tnsnames.ora` contains the TNS name. Derive the database name (Section 5.6).
+1. **Resolve the connection.** For `set`, take it from the entry's metadata. For `add`, take it from the arguments. Check that the wallet (a zip or a directory) exists and that its `tnsnames.ora` contains the TNS name. Derive the database name (Section 5.6).
 2. **Read the connection details.** Run `connmgr show <name>` in SQLcl and parse the user name and connect string. The login user is the part before any `[`, so `LIVEHUB_DEPLOY[AV_ACC]` logs in as `LIVEHUB_DEPLOY`. SQLcl keeps user names as they were typed, often in lowercase (`livehub_deploy[av_acc]`), so compare ignoring case. If the login user does not match the key's `NAME`, exit 2.
 3. **Apply the production guard** (Section 5.7) and, for an ADMIN key, the one-per-database rule (Section 5.5).
-4. **Discover every connection that logs in as this user.** Run `connmgr list -flat`, then `connmgr show` for each saved connection, in one SQLcl session (Section 8.2). Keep every connection whose login user equals `NAME`, ignoring case, and whose connect string resolves to the same database name, whatever its service suffix or proxy schema. Apply the production guard to the result. Print the number of connections and their names. If there is more than one, ask for confirmation at the terminal unless `--yes` is given. If standard input is not a terminal and `--yes` is absent, exit 2.
-5. **Adopt the account if needed.** If `--via-admin` is absent and no current entry exists, the account has not been adopted yet. Ask for its current password at the terminal with echo off and use that as the old password. If standard input is not a terminal, exit 2 with a message suggesting `--via-admin`. This is also how the ADMIN entry for a database is first adopted.
+4. **Discover every connection that logs in as this user.** Run `connmgr list -flat`, then `connmgr show` for each saved connection, in one SQLcl session (Section 8.2). Keep every connection whose login user equals `NAME`, ignoring case, and whose connect string resolves to the same database name, whatever its service suffix or proxy schema. Apply the production guard to the result. Print the number of connections and their names. If there is more than one and `--yes` is absent:
+   - `set` asks for confirmation when standard input is a terminal, and otherwise exits 2.
+   - `add` never asks, so it exits 2.
+5. **Find the old password.** Without `--via-admin`, `set` uses the entry's current password, and `add` uses the one read from standard input.
 6. **Store the new value first.** Generate a password. Copy the current entry (if any) to the previous item. Write the new password to the current entry.
 7. **Change the password in the database.** Drive SQLcl through standard input, with echo off:
-   - **Default (self-change):** connect with `conn -name <connection>`, then run `alter user <NAME> identified by "<new>" replace "<old>";`. The old password comes from the previous item, or from the terminal during adoption.
-   - **With `--via-admin`:** find the ADMIN entry for the key's database (Section 5.5). If there is none, exit 2 with a message saying the ADMIN entry for this database must be adopted first, or that this database serves production and has none. Connect as ADMIN to the entry's TNS name with `conn -cloudconfig`, using the ADMIN entry's wallet (Section 8.1). Then run `alter user <NAME> identified by "<new>";`. This is how an account whose password has been forgotten is adopted. It works because ADMIN does not need the old password. `--via-admin` cannot be used on the ADMIN entry itself.
+   - **Default (self-change):** connect directly as the user with the old password: `conn -cloudconfig <zip> <NAME>/"<old>"@<tns>` (Section 8.1). Then run `alter user <NAME> identified by "<new>" replace "<old>";`. The tool does not use `conn -name <connection>` here, because a proxy connection would log in as its proxy schema, not as `NAME`.
+   - **With `--via-admin`:** find the ADMIN entry for the key's database (Section 5.5). If there is none, exit 2 with a message saying the ADMIN entry for this database must be added first, or that this database serves production and has none. Connect as ADMIN to the entry's TNS name with `conn -cloudconfig`, using the ADMIN entry's wallet (Section 8.1). Then run `alter user <NAME> identified by "<new>";`. This is how an account whose password has been forgotten is adopted. It works because ADMIN does not need the old password. `--via-admin` cannot be used on the ADMIN entry itself.
 8. **On failure:** restore the current entry from the previous item, or delete it if there was none. Show the scrubbed SQLcl error and exit 5.
 9. **Re-save every discovered connection** with the new password, in one SQLcl session, keeping its user, proxy schema and TNS name. Use the method in Section 8.1, then run `connmgr test` on each. If any re-save fails, keep the Keychain entry, because the database already has the new password. List the connections that failed, tell the user to run `sync` and exit 5.
 10. **Finish.** Delete the previous item, update the metadata and print a one-line success message naming how many connections were re-saved. Never print the password.
 
-### 7.4 `set` for a `principal` key
+### 7.5 `set` for a `principal` key
 
-Options:
+`set <key>` takes only the key. If there is no entry, exit 3 with a message that points to `add`.
 
-- `--project <path>`: the app's project root. It defaults to the entry's metadata, and then to the root of the git repository containing the current directory.
-- `--ords-url <url>`: the ORDS base URL for the app and environment. Optional. If absent, the tool derives it from road-atlas: the `env` line for the key's app and environment names a database, and that database's `host` line gives `<host>/ords`. If road-atlas has no host for it, the URL is left unset. It is stored in the metadata and used by `check`.
+**The project folder.** `set`, `sync` and `check` for a principal key find the app's project root in this order, so that they work from any folder:
+
+1. `--project <path>`, if given. This is an optional override, and the path is stored for next time.
+2. The `project` stored in the entry's metadata.
+3. `$ROAD_PROJECTS/<app>`, if `ROAD_PROJECTS` is set.
+4. `~/Projects/<app>`.
+
+`add` uses the same order, without step 2. The ORDS URL comes from the metadata.
 
 Steps:
 
-1. Confirm that the project root's directory name matches the key's `app`, and that `bin/set-principal-password.sh` exists there. Otherwise exit 2.
+1. Confirm that the project root's directory name matches the key's `app`, and that `bin/set-principal-password.sh` exists there. Otherwise exit 2, naming the folder tried and suggesting `--project`.
 2. Apply the production guard's `env` rule (Section 5.7).
 3. Print a one-line warning that every live session for this principal will end (Section 3, item 10).
 4. Generate a password. Copy the current entry (if any) to the previous item. Write the new password to the current entry.
 5. Run `bin/set-principal-password.sh --env <env> --subject <NAME>` from the project root. Write the password to its standard input twice, each followed by a newline. The script reads a password and then a confirmation. Spike S3 confirmed that this works when standard input is not a terminal.
 6. If the script exits non-zero, restore the current entry from the previous item (or delete it), show the script's output and exit 5.
-7. **Update `config/local.env`** (Section 7.11).
+7. **Update `config/local.env`** (Section 7.12).
 8. Delete the previous item and print a one-line success message.
 
-### 7.5 `sync <key>`
+### 7.5a API keys: `add` and `set`
 
-For a `db` key, it discovers the connections again (Section 7.3, step 4), re-saves each with the Keychain password using the method in Section 8.1, then runs `connmgr test` on each and reports any that fail.
+An `apikey` entry holds a value supplied by the user. The tool never generates, rotates or applies it.
 
-For a `principal` key, it updates `config/local.env` (Section 7.11).
+**Reading the value.** `add` and `set` read the value from standard input, never from an argument:
+
+- When standard input is a terminal, first print `Paste value for <key> (input hidden): ` to standard error, read one line with echo off, then print a newline to standard error. When it is not a terminal, print nothing, so the value can be piped in.
+- Read all of standard input. Remove one trailing newline (`\n`, or `\r\n`) if there is one. Remove nothing else, so spaces and other characters are kept exactly.
+- If nothing is left, exit 2 and change nothing.
+
+**`add`:** store the value as a new entry, with metadata `set_at` and, if given, `note`. Print the key on standard output.
+
+**`set <key>`:** replace the stored value with the one read from standard input, and update `set_at`. Keep the `note`. This is how an API key is rotated by hand, after a new key has been issued by the service. There is no previous item, because there is nothing else to change.
+
+Neither command applies the production guard, contacts the service, or tests the key.
+
+### 7.6 `sync <key>`
+
+For a `db` key, it discovers the connections again (Section 7.4, step 4), re-saves each with the Keychain password using the method in Section 8.1, then runs `connmgr test` on each and reports any that fail.
+
+For a `principal` key, it updates `config/local.env` (Section 7.12), in the project folder found as in Section 7.5.
+
+For an `apikey` key, it prints `nothing to sync for apikey` and exits 0.
 
 Use `sync` on a new Mac, after reinstalling SQLcl, after adding a saved connection for a user the tool already manages, or after a `set` that ended with a copy failing.
 
-### 7.6 `get <key>`
+### 7.7 `get <key>`
 
-Prints the password followed by a newline, and nothing else, to standard output. This is for scripts and test runners. Exit 3 if the key does not exist.
+Prints the password or API key followed by a newline, and nothing else, to standard output. This is for scripts and test runners. Exit 3 if the key does not exist.
 
-### 7.7 `copy <key>`
+### 7.8 `copy <key>`
 
-Puts the password on the clipboard using `NSPasteboard`. Prints `copied <key>` to standard error. It is useful only at the Mac itself, or from a device sharing its clipboard through the same Apple ID.
+Puts the password or API key on the general pasteboard using `NSPasteboard`, as one item holding two types: the value as a plain string, and the empty marker type `org.nspasteboard.ConcealedType`. Clipboard managers that follow the nspasteboard.org convention then do not record or show the value. This applies to every kind. Prints `copied <key>` to standard error. It is useful only at the Mac itself, or from a device sharing its clipboard through the same Apple ID.
 
-### 7.8 `check <key>`
+### 7.9 `check <key>`
 
 **For `db` keys,** it runs two checks and reports each one:
 
@@ -315,13 +393,15 @@ Puts the password on the clipboard using `NSPasteboard`. Prints `copied <key>` t
    - Use `URLSession`. The password then never appears in an argument list.
 
    A 200 response containing `access_token` passes. A 404 means the scaffold login is not deployed. That happens when the app is configured for external OIDC (an outside identity provider such as Auth0). Report that and exit 5. If the entry has no `ords_url`, report "skipped: no ORDS URL stored for this key".
-2. If `config/local.env` names this principal (Section 7.11), confirm that its `ROAD_TEST_PASSWORD` equals the Keychain password, without printing either.
+2. If `config/local.env` names this principal (Section 7.12), confirm that its `ROAD_TEST_PASSWORD` equals the Keychain password, without printing either.
 
-### 7.9 `delete <key> [--yes]`
+**For `apikey` keys,** it prints `nothing to check for apikey` and exits 0. The tool cannot tell whether a key still works without calling the service.
+
+### 7.10 `delete <key> [--yes]`
 
 Removes the entry and any previous item. Asks for confirmation unless `--yes` is given. It changes nothing in the database, in SQLcl or in `config/local.env`.
 
-### 7.10 Exit codes
+### 7.11 Exit codes
 
 | Code | Meaning |
 |---|---|
@@ -332,7 +412,7 @@ Removes the entry and any previous item. Asks for confirmation unless `--yes` is
 | 5 | Database, SQLcl, endpoint or `config/local.env` error |
 | 6 | Refused by the production guard, including road-atlas unreadable |
 
-### 7.11 Updating `config/local.env`
+### 7.12 Updating `config/local.env`
 
 `config/local.env` names the test principal in `ROAD_TEST_USERNAME`, which defaults to `ADMIN` when unset or commented out.
 
@@ -348,7 +428,7 @@ Removes the entry and any previous item. Asks for confirmation unless `--yes` is
 
 - Run SQLcl as a child process using `Process`. Write commands to its standard input. Never put a password in its argument list.
 - The first lines written are `set echo off`, `set feedback on` and `set define off`. Feedback must stay on. Spike S2 showed that with `set feedback off`, a failed `conn` prints nothing at all, and SQLcl still exits 0.
-- Capture standard output and standard error together. Before showing any output, replace every occurrence of the old or new password with `********`. When the ADMIN password is used, replace that as well.
+- Capture standard output and standard error together. Before showing any output, replace every occurrence of the old or new password with `********`. When the ADMIN password is used, replace that as well. Any API key value the tool handles is replaced in the same way, in every message it prints.
 - Use `$SQLCL_BIN` if it is set. Otherwise use `sql` from `PATH`. Pass the environment through. Do not set `TNS_ADMIN` (Section 8.1).
 - Run `show user` after every `conn`. If it does not report the expected user, the connect failed, even if nothing else says so.
 - Treat any of these as failure:
@@ -375,7 +455,7 @@ conn -cloudconfig <zip> -save <name> -savepwd -replace <login>/"<password>"@<tns
 - A re-save rewrites the connection from these arguments. Re-save the connections for one database at a time, with that database's wallet.
 - If the entry's `wallet` is a directory, zip it at the start of the run. Put the zip in a new private temporary directory (mode 0700, file mode 0600) outside every repository, and delete it on exit.
 - After re-saving, run `connmgr test` on each connection in one session.
-- Connections saved by name (`conn -name <connection>`, as in the self-change in Section 7.3, step 7) keep using their own stored wallet.
+- A saved connection used by name (`conn -name <connection>`, or `connmgr test`) keeps using its own stored wallet.
 
 Measured in spike S2 on roadkitdb: re-saving 17 proxy connections in one session took 7.6 seconds, or about 0.44 seconds each. `connmgr test` on all 17 took 4.7 seconds. At that rate, re-saving quoratedb's 145 `LIVEHUB_DEPLOY` connections takes about 64 seconds.
 
@@ -429,7 +509,9 @@ The script must pass the repository's `make lint` (`bash -n` and `shellcheck`).
 ## 11. Documentation and skill changes
 
 - **sql-runner `README.md`:** add a short "Passwords" section covering installation and the commands.
-- **`skills/sql-runner/SKILL.md`:** add a rule. When a script or test needs a dev or test password, get it with `road-secrets get <key>` and pass it on through standard input or an environment variable. Never echo it, never write it to a file in a repository, and never ask the user for it. Never create or change an entry for `prod`. Always call the tool as `road-secrets`, never by its full path, and always write keys exactly as `list` prints them.
+- **`skills/sql-runner/SKILL.md`:** add a rule. When a script or test needs a dev or test password, get it with `road-secrets get <key>` and pass it on through standard input or an environment variable. Never echo it, never write it to a file in a repository, and never ask the user for it. Never create or change an entry for `prod`. Always call the tool as `road-secrets`, never by its full path, and always write keys exactly as `list` prints them. Create a new entry with `add`, never by guessing a key for `set`.
+- **README, for API keys:** describe the `apikey` kind and how to add one by piping the value in. Advise that every stored API key should have least privilege and, where the service allows it, a spending cap, because Claude Code may read it unattended with no approval prompt (Section 3, item 11).
+- **`skills/sql-runner/SKILL.md`, for API keys:** add `apikey` to the kinds `add` accepts. Say that an API key is read with `road-secrets get <key>`, passed on through standard input or an environment variable and never echoed.
 - **Approval gate for ADMIN work:** document in the README that the user should add these rules to the `ask` list in `~/.claude/settings.json`. That file applies to every project, and the Code tab of the desktop app reads it too.
 
   ```json
@@ -476,23 +558,25 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
 
 ## 13. Tests
 
-- **Unit tests (`swift test`):** key parsing and validation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing.
+- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing, the concealed marker on `copy`, and the `list` format for every kind (Section 7.2). For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
 - **Integration checklist (manual, recorded in `docs/journal/`):**
   1. `init` succeeds, and a second `init` succeeds too. Neither leaves an item behind.
-  2. Adopt roadkitdb's ADMIN by typing its current password, rotate it, then run `check`. All succeed.
-  3. `set` for quoratedb's ADMIN exits 6.
-  4. `set --via-admin` adopts a dev database user on roadkitdb. `set` by typing the current password adopts a dev database user on quoratedb. `check` passes both checks for each.
+  2. `add` roadkitdb's ADMIN, piping its current password on standard input. Rotate it with `set <key>`, then run `check`. All succeed.
+  3. `add` for quoratedb's ADMIN exits 6.
+  4. `add --via-admin` adopts a dev database user on roadkitdb. `add` with the current password on standard input adopts a dev database user on quoratedb. `check` passes both checks for each.
   5. A second `set` (self-change) rotates a password, then `check` passes.
   6. `set --via-admin` against a database whose ADMIN entry holds a wrong password fails, and the Keychain entry is restored.
-  7. `set --yes` for `LIVEHUB_DEPLOY` on roadkitdb re-saves all 17 connections, and `check` reports all 17 passing.
+  6a. `add` for a key that exists exits 2. `set`, `sync` and `check` for a key that does not exist exit 3. `add` for a db user with empty standard input and no `--via-admin` exits 2.
+  7. `add --via-admin --yes` for `LIVEHUB_DEPLOY` on roadkitdb re-saves all 17 connections, and `check` reports all 17 passing.
   8. `set` for a user with several connections, with standard input not a terminal and no `--yes`, exits 2 and changes nothing.
   9. `sync` after deleting and recreating a SQLcl connection restores it.
-  10. `set` for a principal in road-kit updates `config/local.env`, `check` passes against the dev ORDS endpoint, and `bin/get-test-token.sh` then works.
+  10. `add`, then `set <key>`, for a principal in road-kit, run from a folder outside road-kit, updates `config/local.env`, `check` passes against the dev ORDS endpoint, and `bin/get-test-token.sh` then works.
   11. `get` from a script in a Claude Code session runs with no prompt.
   12. After a rebuild, the first `get` of an item raises one "Always Allow" prompt, which asks for nothing the user does not know. After Always Allow, a second `get` raises none.
   13. `list`, `copy` and `delete` behave as specified.
-  14. `set` for any key with environment `prod` exits 6, and `set` for the schema of a prod `env` line exits 6.
+  14. `add` for any key with environment `prod` exits 6, and `add` for the schema of a prod `env` line exits 6.
   15. `ps` during `set` shows no password in any argument list.
+  16. `add` a throwaway `apikey` from standard input, `get` it back unchanged, replace it with `set`, then `delete` it.
 
 ---
 
@@ -515,8 +599,8 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
 
 These are not part of the build.
 
-1. **Adopt ADMIN only where the database serves no production.** Today that is roadkitdb. Run `set road/roadkitdb/dev/db/ADMIN` with the ADMIN connection's options and type the current ADMIN password once. If it has been forgotten, reset it in the OCI console first. Other users on that database can then be adopted with `--via-admin`.
-2. **On quoratedb, adopt users by typing their current password.** Its ADMIN is never stored, so `--via-admin` is not available there. For a user whose password has been forgotten, reset it as ADMIN by hand first.
+1. **Adopt ADMIN only where the database serves no production.** Today that is roadkitdb. Run `add --app roadkitdb --env dev --kind db --name ADMIN` with the ADMIN connection's `--connection`, `--wallet` and `--tns`, and give the current ADMIN password once on standard input. If it has been forgotten, reset it in the OCI console first. Other users on that database can then be added with `--via-admin`.
+2. **On quoratedb, add users by giving their current password on standard input.** Its ADMIN is never stored, so `--via-admin` is not available there. For a user whose password has been forgotten, reset it as ADMIN by hand first.
 3. **Production stays out.** Production ADMIN and application passwords are never stored by this tool.
 4. **Rotate a principal when no one is relying on a live session for it.** Every session for it ends.
 
@@ -526,9 +610,40 @@ These are not part of the build.
 
 1. **Does anything else hold `LIVEHUB_DEPLOY`'s password?** Resolved 2026-11-23: ai-live-hub may keep a copy in its `config/local.env`. That copy is superseded by the Keychain entry. Before adopting `LIVEHUB_DEPLOY`, check ai-live-hub's `config/local.env`, and after adopting it, have ai-live-hub read the password with `road-secrets get` instead.
 2. **Should quoratedb's prod environments move off it?** Section 3, item 6 follows road-atlas as it stands. If road-blogger and road-beacon `prod` move to their own database, quoratedb's ADMIN becomes manageable with no change to the tool.
-3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.8).
+3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.9).
 
 ---
+
+## Changes in 1.9
+
+- `road-secrets --version` (or `version`) prints one line to standard output: `road-secrets <semver> (<short commit>[-dirty], built <UTC date>)`, for example `road-secrets 1.9.0 (d5cb8ee, built 2026-11-28T23:20Z)`. The semver is kept in one constant and matches the spec's version. `tools/road-secrets/scripts/build-release.sh` bakes in the commit and build time, and the installer and `make road-secrets-release` use it. A plain `swift build` shows `(unknown commit, dev build)`.
+- When `add` or `set` reads a value from standard input and standard input is a terminal, it now prints a prompt to standard error first: `Paste value for <key> (input hidden): ` for an API key, or `Current password for <key> (input hidden): ` when adopting a db user. Echo stays off, and a newline goes to standard error after Return. Piped input is unchanged and prints nothing (Sections 7.3, 7.5a).
+
+## Changes in 1.8
+
+- `copy` writes the `org.nspasteboard.ConcealedType` marker on the same pasteboard item as the value, for every kind, so clipboard managers treat it as concealed (Section 7.8).
+- `list`'s output is now a stated interface, which ClipGrid depends on: three tab-separated fields per line, the same for every kind including `apikey` (Section 7.2).
+- The `apikey` kind from 1.7 is built.
+
+## Changes in 1.7
+
+- A new kind, `apikey`, stores API keys for outside services, for example `road/shared/dev/apikey/OPENAI`. `app` may be `shared` for a key that no single app owns (Sections 1, 5.1).
+- `add --kind apikey` imports the value from standard input, with no prompt and no echo. It removes one trailing newline only, and empty input exits 2. An optional `--note` is stored in metadata, never the value (Sections 5.3, 7.3, 7.5a).
+- `set` on an `apikey` key replaces the value from standard input. Nothing is generated or rotated. `check` and `sync` print that there is nothing to do and exit 0 (Sections 7.5a, 7.6, 7.9).
+- `list`, `get`, `copy` and `delete` work for `apikey` as for the other kinds.
+- `apikey` keys may have `env` `prod` and may hold live keys. This is a deliberate exception chosen by Simon: Claude Code may read them unattended with no approval prompt. The production refusal still applies to `db` and `principal` keys (Sections 2, 3 item 11, 5.7).
+- API key values are scrubbed from output like passwords (Section 8).
+- The README must advise least-privilege, spend-capped keys (Section 11). Tests for `apikey` are listed in Section 13.
+
+## Changes in 1.6
+
+- `set`, `sync`, `get`, `copy`, `check` and `delete` take exactly one argument, the key as `list` prints it, and work from any folder. An existing key needs no other options (Section 7).
+- A new `add` command creates an entry from named parts: `--app`, `--env`, `--kind` (required, never guessed) and `--name`, with the kind's first-time details. It applies every existing rule, does the first set, never asks a question and prints the key (Section 7.3).
+- `add` refuses a key that already exists (exit 2) and points to `set`. `set`, `sync` and `check` on a missing key exit 3 and point to `add` (Sections 7.3 to 7.5).
+- The first-time options `--connection`, `--wallet`, `--tns` and `--ords-url` move from `set` to `add`. `set` keeps `--via-admin` and `--yes` for db keys, and `--project` as an optional override for principal keys (Sections 7.4, 7.5).
+- Adoption no longer prompts. `add` reads a db user's current password from standard input, with no prompt and no echo. Empty standard input exits 2 and suggests `--via-admin` (Section 7.3).
+- The project folder for a principal key is the `--project` override, else the stored project, else `$ROAD_PROJECTS/<app>`, else `~/Projects/<app>`. It no longer comes from the current directory's git repository (Section 7.5).
+- These two points record how the build already works. A self-change logs in directly as the user with `conn -cloudconfig`, not with `conn -name`, because a proxy connection would log in as its proxy schema (Section 7.4, step 7). A key with `env` `prod` is refused with exit 6 as soon as it is read (Section 5.1).
 
 ## Changes in 1.5
 

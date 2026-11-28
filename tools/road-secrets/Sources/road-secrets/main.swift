@@ -18,13 +18,16 @@ let dependencies = Dependencies(
     now: { Date() },
     out: { print($0) },
     err: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) },
-    copyToClipboard: { value in
-        let board = NSPasteboard.general
-        board.clearContents()
-        return board.setString(value, forType: .string)
-    },
-    isLocalEnvIgnored: Dependencies.gitIgnored(runner: runner),
-    gitRoot: Dependencies.gitRoot(runner: runner)
+    copyToClipboard: { Clipboard.write($0) },
+    isLocalEnvIgnored: Dependencies.gitIgnored(runner: runner)
 )
 
-exit(App(dependencies).main(Array(CommandLine.arguments.dropFirst())))
+#if ROAD_SECRETS_BUILD_INFO
+let buildStamp: BuildStamp? = generatedBuildStamp
+#else
+let buildStamp: BuildStamp? = nil
+#endif
+
+let app = App(dependencies)
+app.build = buildStamp
+exit(app.main(Array(CommandLine.arguments.dropFirst())))

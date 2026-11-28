@@ -3,6 +3,8 @@ import Foundation
 public enum Kind: String, CaseIterable, Sendable {
     case db
     case principal
+    /// An API key for an outside service: stored, never generated or applied (spec v1.7).
+    case apikey
 }
 
 /// A key, `road/<app>/<env>/<kind>/<NAME>` (spec Section 5.1).
@@ -46,13 +48,14 @@ public struct Key: Equatable, Hashable, CustomStringConvertible, Sendable {
             throw RoadError(.usage, "invalid key '\(text)': env must be lowercase letters, digits and hyphens")
         }
         guard let kind = Kind(rawValue: kindText) else {
-            throw RoadError(.usage, "invalid key '\(text)': kind must be db or principal")
+            throw RoadError(.usage, "invalid key '\(text)': kind must be db, principal or apikey")
         }
         guard isName(name) else {
             throw RoadError(.usage,
                 "invalid key '\(text)': NAME must be uppercase letters, digits and _ . @ $ # - (lowercase is rejected, not converted)")
         }
-        if env == "prod" {
+        // API keys may be for production (spec Section 3, item 11). Passwords never are.
+        if env == "prod" && kind != .apikey {
             throw RoadError(.refused, "refused: \(text) is for environment prod. Production passwords are never stored.")
         }
         return Key(app: app, env: env, kind: kind, name: name)
