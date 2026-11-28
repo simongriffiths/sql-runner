@@ -99,12 +99,15 @@ final class FakeTerminal: Terminal {
     var stdin: String?
     var stdinReads = 0
     func confirm(_ question: String) -> Bool { answers.isEmpty ? false : answers.removeFirst() }
-    func readStandardInputSecret() -> String? {
+    var prompts: [String] = []
+    func readStandardInputSecret(prompt: String) -> String? {
         stdinReads += 1
+        prompts.append(prompt)
         return stdin
     }
-    func readStandardInputAll() -> String? {
+    func readStandardInputAll(prompt: String) -> String? {
         stdinReads += 1
+        prompts.append(prompt)
         return stdin
     }
 }

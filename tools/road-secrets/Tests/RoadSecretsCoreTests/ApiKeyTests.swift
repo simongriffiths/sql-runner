@@ -18,6 +18,7 @@ import Testing
         #expect(meta.note == "OpenAI-road-dev")
         #expect(!String(decoding: attrs.generic ?? Data(), as: UTF8.self).contains("sk-test"))
         #expect(!h.printed.replacingOccurrences(of: key, with: "").contains("sk-test"))
+        #expect(h.terminal.prompts == ["Paste value for road/shared/dev/apikey/OPENAI (input hidden): "])
         // Nothing but the store was touched.
         #expect(h.runner.calls.isEmpty)
     }

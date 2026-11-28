@@ -99,10 +99,12 @@ public final class App {
         add details for db:         --connection <name> --wallet <zip|dir> --tns <name>
                                     [--via-admin] [--yes]
                                     Without --via-admin, the current password is read from
-                                    standard input, with no prompt and no echo.
+                                    standard input. At a terminal you are prompted and the
+                                    input is hidden; piped input prints no prompt.
         add details for principal:  [--project <path>] [--ords-url <url>]
-        add details for apikey:     [--note <text>]. The value is read from standard input,
-                                    with no prompt and no echo; one trailing newline is removed.
+        add details for apikey:     [--note <text>]. The value is read from standard input:
+                                    prompted and hidden at a terminal, silent when piped.
+                                    One trailing newline is removed.
                                     API keys may be for env prod and may be live: use
                                     least-privilege, spend-capped keys.
 
@@ -266,7 +268,7 @@ public final class App {
             var old: String?
             let viaAdmin = a.flags.contains("via-admin")
             if !viaAdmin {
-                guard let typed = d.terminal.readStandardInputSecret() else {
+                guard let typed = d.terminal.readStandardInputSecret(prompt: "Current password for \(key) (input hidden): ") else {
                     throw RoadError(.usage,
                         "no current password on standard input for \(key.name). Pipe it in, or use --via-admin.")
                 }
@@ -289,7 +291,7 @@ public final class App {
 
     /// Reads an API key value from standard input and removes one trailing newline only.
     func readApiKey(_ key: Key) throws -> String {
-        let value = App.trimOneNewline(d.terminal.readStandardInputAll() ?? "")
+        let value = App.trimOneNewline(d.terminal.readStandardInputAll(prompt: "Paste value for \(key) (input hidden): ") ?? "")
         guard !value.isEmpty else {
             throw RoadError(.usage, "no value on standard input for \(key). Pipe the API key in; nothing was changed.")
         }

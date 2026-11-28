@@ -86,6 +86,7 @@ import Testing
         let h = try harness()
         try addAdmin(h)
         #expect(h.terminal.stdinReads == 1)
+        #expect(h.terminal.prompts == ["Current password for road/roadkitdb/dev/db/ADMIN (input hidden): "])
         let stored = try #require(try h.store.read(service: "road/roadkitdb/dev/db", account: "ADMIN"))
         #expect(stored != "Admin.Pass.001")
         #expect(h.runner.passwords["ADMIN"] == stored)

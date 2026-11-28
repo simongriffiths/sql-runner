@@ -222,7 +222,7 @@ Every everyday command takes one argument: the key, exactly as `list` prints it.
 
 To add a database user, give one saved connection that logs in as it, the wallet and the TNS name. Then do one of these:
 
-- Pipe in the user's current password. It is read from standard input with no prompt and no echo.
+- Give the user's current password on standard input. At a terminal, you are prompted and your typing is hidden. If you pipe it in, nothing is printed.
 - Use `--via-admin`, once the database's ADMIN entry exists.
 
 ```bash
@@ -241,7 +241,7 @@ To add a road-kit principal, use `road-secrets add --app road-kit --env dev --ki
 
 ### API keys
 
-To store an API key, pipe it in. The value is never an argument, there is no prompt and no echo, and one trailing newline is removed. `--note` is optional and is stored beside the key, never in it.
+To store an API key, pipe it in, or run the command at a terminal and paste it at the hidden prompt. The value is never an argument, nothing is echoed, and one trailing newline is removed. `--note` is optional and is stored beside the key, never in it.
 
 ```bash
 pbpaste | road-secrets add --app shared --env dev --kind apikey --name OPENAI --note "OpenAI, project road-dev"

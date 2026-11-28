@@ -1,9 +1,9 @@
 # road-secrets Specification
 
-**Version:** 1.8 (draft)
+**Version:** 1.9 (draft)
 **Date:** 2026-11-28
 **Repository:** `sql-runner`
-**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.8 is built. Open questions are in Section 16.
+**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.9 is built. Open questions are in Section 16.
 
 ---
 
@@ -285,7 +285,7 @@ Steps:
 1. Build the key from the parts and validate it (Section 5.1).
 2. If an entry for the key already exists, exit 2 with a message that points to `set <key>`.
 3. **For a `db` key:**
-   - Without `--via-admin`, read the user's current password from standard input. Print no prompt, and turn echo off when standard input is a terminal, so that the password can be piped in. If standard input is empty, exit 2 with a message suggesting `--via-admin`. This is also how the ADMIN entry for a database is first adopted.
+   - Without `--via-admin`, read the user's current password from standard input. When standard input is a terminal, first print `Current password for <key> (input hidden): ` to standard error, read with echo off, then print a newline to standard error. When it is not a terminal, print nothing, so that the password can be piped in. If standard input is empty, exit 2 with a message suggesting `--via-admin`. This is also how the ADMIN entry for a database is first adopted.
    - Then follow Section 7.4 from step 1, using the details given.
 4. **For a `principal` key:** follow Section 7.5 from step 1.
    **For an `apikey` key:** follow Section 7.5a.
@@ -347,7 +347,7 @@ An `apikey` entry holds a value supplied by the user. The tool never generates, 
 
 **Reading the value.** `add` and `set` read the value from standard input, never from an argument:
 
-- Print no prompt, and turn echo off when standard input is a terminal, so the value can be piped in.
+- When standard input is a terminal, first print `Paste value for <key> (input hidden): ` to standard error, read one line with echo off, then print a newline to standard error. When it is not a terminal, print nothing, so the value can be piped in.
 - Read all of standard input. Remove one trailing newline (`\n`, or `\r\n`) if there is one. Remove nothing else, so spaces and other characters are kept exactly.
 - If nothing is left, exit 2 and change nothing.
 
@@ -612,6 +612,10 @@ These are not part of the build.
 3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.9).
 
 ---
+
+## Changes in 1.9
+
+- When `add` or `set` reads a value from standard input and standard input is a terminal, it now prints a prompt to standard error first: `Paste value for <key> (input hidden): ` for an API key, or `Current password for <key> (input hidden): ` when adopting a db user. Echo stays off, and a newline goes to standard error after Return. Piped input is unchanged and prints nothing (Sections 7.3, 7.5a).
 
 ## Changes in 1.8
 
