@@ -10,7 +10,7 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 
 ### Audited SQLcl run wrapper
 - **Slug:** sqlcl-audited-run
-- **Summary:** `run-sql.sh` runs one SQL script through a saved SQLcl connection, chosen by a logical environment name, so no password appears in the repo or on the command line. It stops on the first SQL or OS error with a rollback, checks `USER_ERRORS` afterwards so compile errors land in the same log, and writes a log recording the script hash, git commit and whether the working tree was dirty.
+- **Summary:** `run-sql.sh` runs one SQL script through a saved SQLcl connection, chosen by a logical environment name, so no password appears in the repo or on the command line. It stops on the first SQL or OS error with a rollback and exits with failure (never `sql.sqlcode`, whose low 8 bits can be 0), fails any run whose log has an `ORA-`, `PLS-` or `SP2-` line, checks `USER_ERRORS` afterwards so compile errors land in the same log, and writes a log recording the script hash, git commit and whether the working tree was dirty.
 - **Location:** `bin/run-sql.sh`, `config/connections.conf.example`, `examples/verify-connection.sql`, `README.md`
 - **Status:** in-use
 - **Notes:** Running against `prod` also needs `ALLOW_PROD_SQL=yes`. The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).

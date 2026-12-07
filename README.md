@@ -94,12 +94,16 @@ ALLOW_PROD_SQL=yes bin/run-sql.sh --env prod --script deploy/create/00_full.sql
 The runner configures SQLcl with:
 
 - `whenever oserror exit failure rollback`
-- `whenever sqlerror exit sql.sqlcode rollback`
+- `whenever sqlerror exit failure rollback`
 - `set serveroutput on size unlimited`
 - `set define off`
 - `set sqlblanklines on`
 
 After the script runs, it queries `USER_ERRORS` so compile errors are captured in the same log.
+
+A run whose log has a line starting `ORA-`, `PLS-` or `SP2-`, or `Unknown connection`, is recorded as
+FAILURE even if SQLcl exits 0. The runner never exits with `sql.sqlcode`: an exit code keeps only its low
+8 bits, so an error number divisible by 256 (ORA-01536) would exit 0.
 
 ## Script Intent
 

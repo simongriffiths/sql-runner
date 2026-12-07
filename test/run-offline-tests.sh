@@ -95,4 +95,57 @@ set -e
 [[ "${EXAMPLE_ALLOWED_EXIT}" = "0" ]]
 grep -q 'SQLCL_EXIT=0' /tmp/sql-runner-example-allowed.out
 
+# The session must exit with failure on a SQL error, never with sql.sqlcode.
+STDIN_COPY="${WORK_DIR}/sqlcl-stdin.txt"
+FAKE_SQLCL_STDIN="${WORK_DIR}/fake-sqlcl-stdin.sh"
+cat >"${FAKE_SQLCL_STDIN}" <<SH
+#!/usr/bin/env bash
+cat >"${STDIN_COPY}"
+exit 0
+SH
+chmod +x "${FAKE_SQLCL_STDIN}"
+SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
+  SQLCL_BIN="${FAKE_SQLCL_STDIN}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >/dev/null 2>&1
+grep -qx 'whenever sqlerror exit failure rollback' "${STDIN_COPY}"
+! grep -q 'sql.sqlcode' "${STDIN_COPY}"
+
+# An error whose number is a multiple of 256 used to exit 0 and be logged as SUCCESS. Any ORA-, PLS-
+# or SP2- line in the log must fail the run even when SQLcl exits 0.
+for ERROR_LINE in \
+  'ORA-01536: space quota exceeded for tablespace '"'"'DATA'"'"'' \
+  'PLS-00201: identifier '"'"'X'"'"' must be declared' \
+  'SP2-0310: unable to open file "missing.sql"'; do
+  FAKE_SQLCL_ERROR="${WORK_DIR}/fake-sqlcl-error.sh"
+  cat >"${FAKE_SQLCL_ERROR}" <<SH
+#!/usr/bin/env bash
+cat >/dev/null
+echo "${ERROR_LINE}"
+exit 0
+SH
+  chmod +x "${FAKE_SQLCL_ERROR}"
+  set +e
+  SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
+    SQLCL_BIN="${FAKE_SQLCL_ERROR}" \
+    "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/error-run.out" 2>&1
+  ERROR_RUN_EXIT=$?
+  set -e
+  [[ "${ERROR_RUN_EXIT}" = "1" ]]
+  grep -q '\[ERROR\] FAILURE' "${WORK_DIR}/error-run.out"
+done
+
+# A line that only mentions an error code mid-line does not fail the run.
+FAKE_SQLCL_MENTION="${WORK_DIR}/fake-sqlcl-mention.sh"
+cat >"${FAKE_SQLCL_MENTION}" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "Handled: no ORA-01536 here"
+exit 0
+SH
+chmod +x "${FAKE_SQLCL_MENTION}"
+SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
+  SQLCL_BIN="${FAKE_SQLCL_MENTION}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/mention-run.out" 2>&1
+grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/mention-run.out"
+
 echo "[INFO] Offline tests passed"

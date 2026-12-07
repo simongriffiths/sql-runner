@@ -276,7 +276,7 @@ set +e
 if [[ "${LOG_LEVEL}" = "debug" ]]; then
   "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}"
 whenever oserror exit failure rollback
-whenever sqlerror exit sql.sqlcode rollback
+whenever sqlerror exit failure rollback
 set feedback on
 set timing on
 set serveroutput on size unlimited
@@ -302,7 +302,7 @@ EOF
 else
   "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}" >/dev/null
 whenever oserror exit failure rollback
-whenever sqlerror exit sql.sqlcode rollback
+whenever sqlerror exit failure rollback
 set feedback on
 set timing on
 set serveroutput on size unlimited
@@ -328,8 +328,10 @@ EOF
 fi
 set -e
 
-# Treat known SQLcl connection failures as hard failures even if SQLcl returns zero.
-if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq '(^SP2-|^Unknown connection\b)' "${LOG_FILE}"; then
+# Any ORA-, PLS- or SP2- line, or a connection failure, fails the run even if SQLcl exited 0. The exit
+# code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
+# number is a multiple of 256 (ORA-01536, quota exceeded) used to exit 0 and be logged as SUCCESS.
+if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq '^(ORA|PLS|SP2)-[0-9]|^Unknown connection\b' "${LOG_FILE}"; then
   SQLCL_EXIT=1
 fi
 
