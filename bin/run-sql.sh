@@ -532,7 +532,7 @@ echo "[INFO] SQLCL_EXIT=${SQLCL_EXIT}"
 if declare -F db_history_store_run >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1; then
   if "${PROJECT_ROOT}/bin/db-history-init.sh" --schema-only >/dev/null 2>&1; then
     LOG_SHA256="$(db_history_hash_file "${LOG_FILE}")"
-    KEY_ERRORS="$(grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^SQL Error: (ORA|PLS|SP2)-[0-9]|^Unknown Command|^Unknown connection\b)' "${LOG_FILE}" 2>/dev/null | head -5 | tr '\n' ' ' || true)"
+    KEY_ERRORS="$(db_history_error_lines "${LOG_FILE}" | tr '\n' ' ')"
     ACTION_EXCERPT="$(
       awk '
         /^\[ACTION\]$/ { inside = 1; next }

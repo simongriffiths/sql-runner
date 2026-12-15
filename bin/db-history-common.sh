@@ -54,6 +54,15 @@ db_history_hash_file() {
   fi
 }
 
+# db_history_error_lines <log_file>: prints the first five error lines of a log, for the run summary.
+# The runner and --rebuild both use it, so a run's summary is the same either way. These are the
+# lines the runner's FAILURE rule treats as errors: ORA-, PLS- or SP2-, "SQL Error: " before one of
+# those, "Unknown Command" and "Unknown connection".
+db_history_error_lines() {
+  grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^SQL Error: (ORA|PLS|SP2)-[0-9]|^Unknown Command|^Unknown connection\b)' "$1" 2>/dev/null |
+    head -5 || true
+}
+
 db_history_fts_available() {
   [[ -f "${DB_HISTORY_FILE}" ]] || return 1
   sqlite3 "${DB_HISTORY_FILE}" "select 1 from sqlite_master where type = 'table' and name = 'runs_fts';" 2>/dev/null | grep -q 1

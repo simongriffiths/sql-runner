@@ -103,6 +103,39 @@ STEPS_NO_ARG_EXIT=$?
 set -e
 expect_eq 'db-history-steps.sh with no argument' 2 "${STEPS_NO_ARG_EXIT}"
 
+# A rebuilt history lists the same error lines in a run's summary as the runner does, through the
+# shared db_history_error_lines: SQLcl's "SQL Error: ORA-..." and "Unknown Command" included.
+ERRORS_ROOT="${WORK_DIR}/errors-repo"
+mkdir -p "${ERRORS_ROOT}/logs/dev/runs"
+cp -R "${PROJECT_ROOT}/bin" "${ERRORS_ROOT}/bin"
+cat >"${ERRORS_ROOT}/logs/dev/runs/20261215_130000_errors_204.log" <<'TXT'
+[INFO] START
+
+[INFO] RUN_ID=20261215_130000_errors_204
+[INFO] ENV=dev
+[INFO] SCRIPT=tree/errors.sql
+[INFO] TIMESTAMP=20261215_130000
+
+[ACTION]
+Error report -
+Unknown Command
+Error report -
+SQL Error: ORA-00942: table or view does not exist
+PLS-00201: identifier 'X' must be declared
+[OUTCOME]
+STATUS=FAILURE
+SQLCL_EXIT=1
+TXT
+ERRORS_DB="${WORK_DIR}/errors-history.sqlite"
+DB_HISTORY_FILE="${ERRORS_DB}" "${ERRORS_ROOT}/bin/db-history-init.sh" --rebuild >/dev/null
+ERRORS_SUMMARY="$(sqlite3 "${ERRORS_DB}" "select summary from runs where run_id = '20261215_130000_errors_204';")"
+for ERROR_TEXT in 'Unknown Command' 'SQL Error: ORA-00942: table or view does not exist' "PLS-00201: identifier 'X' must be declared"; do
+  if [[ "${ERRORS_SUMMARY}" != *"${ERROR_TEXT}"* ]]; then
+    echo "[FAIL] rebuilt summary lacks '${ERROR_TEXT}': ${ERRORS_SUMMARY}" >&2
+    exit 1
+  fi
+done
+
 CONFIG_FILE="${WORK_DIR}/connections.conf"
 printf 'dev = saved_dev\n' >"${CONFIG_FILE}"
 
@@ -559,6 +592,9 @@ TXT
 FAKE_LOG="${CANNED_SQL_ERROR}" run_tree 1 tree/leaf.sql
 expect_out '[ERROR] FAILURE'
 expect_out '[ERROR] first error: ORA-00942: table or view "APP"."MISSING_TABLE" does not exist'
+SQL_ERROR_RUN_ID="$(sed -n 's|^\[ERROR\] log: logs/dev/runs/\(.*\)\.log$|\1|p' "${RUN_OUT}")"
+expect_eq 'runner summary lists SQL Error' 1 \
+  "$(sqlite3 "${WORK_DIR}/tree-history.sqlite" "select count(*) from runs where run_id = '${SQL_ERROR_RUN_ID}' and summary like '%Errors: SQL Error: ORA-00942%';")"
 
 # [STEP] and [RUN] END lines count only with this run's run= field. A script that prints look-alike
 # lines cannot hide the failed step or stand in for the end of the run.

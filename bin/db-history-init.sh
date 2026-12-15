@@ -167,9 +167,7 @@ action_excerpt() {
 
 key_errors() {
   local file="$1"
-  grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^Unknown connection\b)' "${file}" 2>/dev/null |
-    head -5 |
-    compact_stream || true
+  db_history_error_lines "${file}" | compact_stream || true
 }
 
 derive_env_from_path() {
