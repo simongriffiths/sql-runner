@@ -81,6 +81,16 @@ design.
    In ai-live-hub's build to that database, starting SQLcl and connecting took about a third of the
    time: about 9 seconds for each of 74 scripts in three demo parts that took 33 minutes in all. A
    full build makes more than 400 such connections.
+   Measurements that day showed where a connection's time goes. Starting SQLcl without connecting
+   took 0.8 seconds, and a TLS handshake 0.66 seconds. A packet capture of one connect and exit
+   showed 57 round trips over 19.5 seconds, nearly all of it spent waiting on the database. About
+   15 round trips were TLS, Oracle Net, login and the proxy switch. About 40 were small calls that
+   SQLcl makes in every new session before the first statement: NLS parameters, the database
+   version, `v$parameter`, `dbms_metadata.set_transform_param` and a DDL-settings block,
+   `dbms_output.disable` and `SET_MODULE`. An idle session read through `v$sesstat` had made 104
+   user calls and 69 executions before its first statement. At a 20 ms round trip this setup costs
+   under a second. At 150 to 500 ms it costs most of the 20 seconds. Fewer sessions therefore save
+   most on a far database.
 6. **Scripts were run against the wrong database.** On 9 November the OpenAI credential script ran
    twice against QuorateDB when it was meant for RoadkitDB.
 7. **Schema names are written into scripts.** 49 tracked road-tracker files name their schemas with
