@@ -43,3 +43,7 @@ Dated decisions for sql-runner, including where the build differs from `spec/run
 - **A run is FAILURE also on `Unknown Command` and `SQL Error: ORA-/PLS-/SP2-` lines** (spec 12.1,
   extended). Unknown Command runs were logged SUCCESS in v1. `Unsupported Command`, `IO Error` and
   `Invalid SET syntax` are not yet in the rule; whether they always mean failure is not known.
+- **The compile check reads the invalid list first** (Simon). After each step it compiles only when
+  the list holds an object that is new since the step began. Most steps then cost under 1 ms, not
+  about 0.8 s. The check runs after every step in leaf and tree runs alike, so it no longer depends
+  on the `Changes objects` label. Spec Section 10, version 0.3. Built in phase 3.

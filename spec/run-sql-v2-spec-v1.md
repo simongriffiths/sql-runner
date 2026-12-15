@@ -1,6 +1,6 @@
 # run-sql v2 Specification: intent header, steps and checks
 
-**Version:** 0.2 (draft)
+**Version:** 0.3 (draft)
 **Date:** 2026-12-15
 **Repository:** `sql-runner`
 **Status:** Draft for review. Not built. Open questions are in Section 17. The build order is in
@@ -199,8 +199,9 @@ digit, `_`, `$` or `#`, or the start or end of a line. So `created_at` and `drop
 match, and `dbms_scheduler.create_job` does. In `comment on` and `execute immediate`, the two words
 may be separated by any run of spaces, tabs or line breaks.
 
-A word inside a string literal also matches. The fix is to mark the script `Changes objects: yes`,
-which adds one compile check to each run (Section 17.1, question 2).
+A word inside a string literal also matches. The fix is to mark the script `Changes objects: yes`.
+This costs nothing at run time, because the compile check runs after every step whatever the
+label (Section 10.1).
 
 ### 6.3 Runs on
 
@@ -345,10 +346,10 @@ Phase and root scripts call each child with:
    The path must be saved because a nested step call overwrites the positional parameter `¬1`, so
    the END line would otherwise print the path of the last nested child.
 2. Reads `systimestamp` into a bind variable for this depth and prints the BEGIN line (Section 9.4).
-3. If the compile check applies (Section 10.1), saves the list of invalid objects into a bind
-   variable for this depth.
+3. Saves the list of invalid objects into a bind variable for this depth (Section 10.2, step 1).
+   This is done in the same PL/SQL block as step 2, so it adds no round trip.
 4. Runs the child with `@<path>`.
-5. Runs the compile check, if it applies.
+5. Runs the compile check (Section 10.2, steps 2 to 5), in the same PL/SQL block as step 6.
 6. Reads `systimestamp` again and prints the END line, with the elapsed time and the check result.
 
 The step script creates no object in the schema. It keeps its state in bind variables and
@@ -399,19 +400,41 @@ statement inside a slow step.
 
 ### 10.1 When it runs
 
-- **Leaf run:** only when the leaf is marked `Changes objects: yes`.
-- **Tree run:** after every step, whatever its label. The step script does not read headers. The
-  check is expected to cost much less than the 4 to 20 seconds a new session costs (Section 3, item 5).
-  Section 17.1, question 2 measures it.
+After every step, in leaf runs and tree runs alike, whatever the script's label. The step script
+does not read headers. In most steps the check is one query that takes under 1 ms (Section 10.2),
+so there is nothing to gain by skipping it.
 
 ### 10.2 What it does
 
 1. Before the step, it saves the list of objects in `USER_OBJECTS` with `STATUS = 'INVALID'`.
-2. After the step, it runs `dbms_utility.compile_schema(schema => user, compile_all => false)`, which
-   recompiles only invalid objects.
-3. It reads the invalid objects again, and removes those that were in the first list.
-4. If any are left, it prints each one with its rows from `USER_ERRORS`, then raises
+2. After the step, it reads the list again, and removes the objects that were in the first list.
+3. If nothing is left, the step passes and `new_invalid=0`. No compile is run.
+4. If any are left, it runs `dbms_utility.compile_schema(schema => user, compile_all => false)`,
+   which recompiles only invalid objects. Then it reads the list again, and again removes the
+   objects that were in the first list.
+5. If any are still left, it prints each one with its rows from `USER_ERRORS`, then raises
    `ORA-20990: new invalid objects after <path>`. `whenever sqlerror` ends the session.
+
+**Why reading the list first misses nothing.** Oracle marks an object `INVALID` as soon as it is
+broken, without being compiled. A script can leave a new invalid object in two ways, and both show
+in the first read:
+
+- An object the script creates or replaces fails to compile, such as a package body with an error.
+  Oracle stores it as `INVALID` at once.
+- A DDL change invalidates the objects that depend on it (Section 3, item 4). They show `INVALID`
+  until something compiles them.
+
+The compile in step 4 is needed only to tell the second case apart from a real error: a dependent
+object that recompiles cleanly does not fail the step. So it runs only when step 2 finds something.
+
+**Cost.** Measured on 15 December 2026 (Section 17.1, question 2), reading the list took under 1 ms
+and `compile_schema` took about 0.8 seconds even with nothing to compile. Most steps leave nothing
+invalid, so most steps never compile. In a build from empty, tables come before the code that uses
+them, so table DDL has no dependents to invalidate. Compiles happen mainly in upgrades, about once
+per table change.
+
+**The schema is changed less.** The check compiles only when the step left something new. An object
+left invalid by an earlier run is not recompiled by every later step.
 
 An object that was invalid before the step and is still invalid after it does not fail the step.
 It is listed in the log as `[CHECK] still invalid: <type> <name>`, so it stays visible.
@@ -643,11 +666,11 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
    first call and 0.79 seconds on each of the next two. The invalid-object list query of
    Section 10.3 took under 1 ms after the first call. At 0.79 seconds a step, a tree of 400 steps
    would spend about 5 minutes compiling nothing.
-   Proposed, not yet decided: after each step, read the invalid list first, and call
-   `compile_schema` only when it holds an object that was not in the list before the step. Then
-   read the list again and fail on what is still new. Section 3, item 4 shows that an object
-   invalidated by a DDL change has `STATUS = 'INVALID'`, and a body that fails to compile is
-   invalid at once, so the first read misses nothing that the compile would catch.
+   Decided by Simon on 15 December 2026: the check reads the invalid list first, and calls
+   `compile_schema` only when the list holds a new object (Section 10.2). So the check costs under
+   1 ms in most steps, and the idea of skipping leaves marked `Changes objects: no` is dropped. The
+   cost on ai-live-hub's largest schema matters less now, because it is paid only when a step
+   leaves something invalid.
 3. **Client-side timing.** Does SQLcl support `timing start <name>` and `timing stop`? If so, the
    step script could print a client-side elapsed time next to the database one. The difference
    would show network time.
