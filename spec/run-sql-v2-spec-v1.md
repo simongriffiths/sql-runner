@@ -277,10 +277,12 @@ fails any `define` whose name contains `password`, `secret`, `key` or `token`.
 ## 8. The session
 
 For every run, the runner writes this session to `session.sql` in the run's temporary folder, in
-UTF-8, and starts SQLcl as `sql -S -name <connection> @<temporary folder>/session.sql </dev/null`,
+UTF-8, and starts SQLcl as `sql -name <connection> @<temporary folder>/session.sql </dev/null`,
 with the project root as its working directory. The session is not sent on stdin: SQLcl 26.3
 decodes stdin as Latin-1, so `set define ¬` arrives as `set define Â¬` and fails, while files run
-with `@` are read as UTF-8 (Section 17.1, question 1).
+with `@` are read as UTF-8 (Section 17.1, question 1). SQLcl is not started with `-S`: under `-S`
+SQLcl 26.3.2 prints nothing for `set echo on`, and the log would lose the statements that v1 logs
+record.
 
 The session:
 
@@ -384,6 +386,8 @@ Every step prints two lines into the log:
   tens of milliseconds on ADB.
 - A phase step's elapsed time includes its children.
 - `new_invalid` is `skipped` when the compile check did not apply.
+- Each line ends with `run=<run id>`, and so does `[RUN] END`. The runner and the history read only
+  lines that carry the run's own id, so a line a script prints cannot pass for a step line.
 - BEGIN is printed before the child's intent header, so the header lines sit inside the step.
 
 SQLcl's `set timing on` still prints the time of each statement, so the log shows the slow
@@ -450,7 +454,11 @@ A run is FAILURE if any of these is true:
 
 - SQLcl exits with a code other than 0.
 - The log has a line that starts with `ORA-`, `PLS-` or `SP2-`, or with `Unknown connection`.
-  This is the current rule.
+  This is the v1 rule.
+- The log has a line that starts with `SQL Error: ORA-`, `SQL Error: PLS-` or `SQL Error: SP2-`,
+  which is how SQLcl reports an error in a SQL statement.
+- The log has a line that starts with `Unknown Command`. SQLcl reports a line it cannot parse this
+  way, does not act on `whenever sqlerror`, and carries on, so v1 logged such runs as SUCCESS.
 - The log has no `[RUN] END` line.
 
 Otherwise the run is SUCCESS.
