@@ -1,7 +1,7 @@
 # HANDOFF
 
 Current state of the run-sql v2 build. Spec: `spec/run-sql-v2-spec-v1.md`, build order in Section 19.
-Branch: `run-sql-v2`, pushed to origin on 15 December 2026. Not merged into main.
+Branch: `main`. The v2 work was built on `run-sql-v2`, merged into main and pushed on 15 December 2026, and the branch deleted. sql-runner is main-only (atlas AGENTS.md section 8), so phase 3 goes on main.
 
 ## Phase 1: parallel DML off and the spikes (approved by Simon, 15 December 2026)
 
