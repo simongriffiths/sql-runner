@@ -1,10 +1,9 @@
 # run-sql v2 Specification: intent header, steps and checks
 
-**Version:** 0.3 (draft)
-**Date:** 2026-12-15
+**Version:** 0.1 (draft)
+**Date:** 2026-12-14
 **Repository:** `sql-runner`
-**Status:** Draft for review. Not built. Open questions are in Section 17. The build order is in
-Section 19.
+**Status:** Draft for review. Not built. Open questions are in Section 17.
 
 ---
 
@@ -99,10 +98,7 @@ design.
 8. **`&` cannot be the substitution character.** JSON, URLs and data strings contain `&`, which is
    why the runner sets `set define off` today. Section 7.3 covers the replacement character.
 9. **An undefined substitution variable makes SQLcl prompt for a value.** The runner feeds SQLcl
-   from a heredoc, so a prompt would read the next line of the session as the value. When the
-   session comes from a file and stdin is empty, SQLcl 26.3 prints `Substitution cancelled`, ends
-   the session and exits 0, with no `ORA-` line. Only the missing `[RUN] END` line (Section 12.1)
-   would show the failure.
+   from a heredoc, so a prompt would read the next line of the session as the value.
 10. **SQLcl continues a command onto the next line when the line ends in a hyphen.** A `prompt` line
     that ends in `-` swallows the line after it.
 
@@ -194,14 +190,8 @@ these words, ignoring case: `create`, `alter`, `drop`, `rename`, `truncate`, `gr
 `comment on`, `execute immediate`, `compile`, `create_external_table`, `create_job`. Any match
 fails the check. The message names the word and the line.
 
-Each word matches only as a whole word. A word boundary is any character other than a letter, a
-digit, `_`, `$` or `#`, or the start or end of a line. So `created_at` and `drop_count` do not
-match, and `dbms_scheduler.create_job` does. In `comment on` and `execute immediate`, the two words
-may be separated by any run of spaces, tabs or line breaks.
-
-A word inside a string literal also matches. The fix is to mark the script `Changes objects: yes`.
-This costs nothing at run time, because the compile check runs after every step whatever the
-label (Section 10.1).
+A word inside a string literal also matches. The fix is to mark the script `Changes objects: yes`,
+which adds one compile check to each run (Section 17.1, question 2).
 
 ### 6.3 Runs on
 
@@ -277,15 +267,8 @@ fails any `define` whose name contains `password`, `secret`, `key` or `token`.
 
 ## 8. The session
 
-For every run, the runner writes this session to `session.sql` in the run's temporary folder, in
-UTF-8, and starts SQLcl as `sql -name <connection> @<temporary folder>/session.sql </dev/null`,
-with the project root as its working directory. The session is not sent on stdin: SQLcl 26.3
-decodes stdin as Latin-1, so `set define ¬` arrives as `set define Â¬` and fails, while files run
-with `@` are read as UTF-8 (Section 17.1, question 1). SQLcl is not started with `-S`: under `-S`
-SQLcl 26.3.2 prints nothing for `set echo on`, and the log would lose the statements that v1 logs
-record.
-
-The session:
+For every run, the runner starts SQLcl with the project root as its working directory and sends
+this session:
 
 ```sql
 whenever oserror exit failure rollback
@@ -297,7 +280,6 @@ set define ¬
 set verify on
 set sqlblanklines on
 <set echo on | set echo off>                -- from --log-level, as today
-alter session disable parallel dml;
 @config/defines/<env>.sql
 define step = <runner>/sql/step.sql
 define run_mode = <leaf | tree | from-empty>
@@ -307,9 +289,6 @@ define run_mode = <leaf | tree | from-empty>
 exit success
 ```
 
-- `alter session disable parallel dml` is sent before any script, in every run. It is built ahead of
-  the rest of v2 (Section 19). Parallel DML caused ORA-12801 and ORA-12860 in the run history. A
-  script that needs parallel DML enables it itself and disables it again before it ends.
 - `step.sql`, `run_begin.sql` and `run_end.sql` are part of the runner and are installed with it.
 - `run_begin.sql` sets up the bind variables that the step script uses.
 - In `from-empty` mode (Section 10.4), `run_begin.sql` fails the run if the schema holds any object.
@@ -342,14 +321,12 @@ Phase and root scripts call each child with:
 
 `sql/step.sql` takes the path as its first parameter and does this, in order:
 
-1. Works out the nesting depth and saves it, with the child's path, in variables for this depth.
-   The path must be saved because a nested step call overwrites the positional parameter `¬1`, so
-   the END line would otherwise print the path of the last nested child.
+1. Works out the nesting depth and saves it, so nested steps keep their own values.
 2. Reads `systimestamp` into a bind variable for this depth and prints the BEGIN line (Section 9.4).
-3. Saves the list of invalid objects into a bind variable for this depth (Section 10.2, step 1).
-   This is done in the same PL/SQL block as step 2, so it adds no round trip.
+3. If the compile check applies (Section 10.1), saves the list of invalid objects into a bind
+   variable for this depth.
 4. Runs the child with `@<path>`.
-5. Runs the compile check (Section 10.2, steps 2 to 5), in the same PL/SQL block as step 6.
+5. Runs the compile check, if it applies.
 6. Reads `systimestamp` again and prints the END line, with the elapsed time and the check result.
 
 The step script creates no object in the schema. It keeps its state in bind variables and
@@ -387,8 +364,6 @@ Every step prints two lines into the log:
   tens of milliseconds on ADB.
 - A phase step's elapsed time includes its children.
 - `new_invalid` is `skipped` when the compile check did not apply.
-- Each line ends with `run=<run id>`, and so does `[RUN] END`. The runner and the history read only
-  lines that carry the run's own id, so a line a script prints cannot pass for a step line.
 - BEGIN is printed before the child's intent header, so the header lines sit inside the step.
 
 SQLcl's `set timing on` still prints the time of each statement, so the log shows the slow
@@ -400,41 +375,19 @@ statement inside a slow step.
 
 ### 10.1 When it runs
 
-After every step, in leaf runs and tree runs alike, whatever the script's label. The step script
-does not read headers. In most steps the check is one query that takes under 1 ms (Section 10.2),
-so there is nothing to gain by skipping it.
+- **Leaf run:** only when the leaf is marked `Changes objects: yes`.
+- **Tree run:** after every step, whatever its label. The step script does not read headers. The
+  check is expected to cost much less than the 4 to 20 seconds a new session costs (Section 3, item 5).
+  Section 17.1, question 2 measures it.
 
 ### 10.2 What it does
 
 1. Before the step, it saves the list of objects in `USER_OBJECTS` with `STATUS = 'INVALID'`.
-2. After the step, it reads the list again, and removes the objects that were in the first list.
-3. If nothing is left, the step passes and `new_invalid=0`. No compile is run.
-4. If any are left, it runs `dbms_utility.compile_schema(schema => user, compile_all => false)`,
-   which recompiles only invalid objects. Then it reads the list again, and again removes the
-   objects that were in the first list.
-5. If any are still left, it prints each one with its rows from `USER_ERRORS`, then raises
+2. After the step, it runs `dbms_utility.compile_schema(schema => user, compile_all => false)`, which
+   recompiles only invalid objects.
+3. It reads the invalid objects again, and removes those that were in the first list.
+4. If any are left, it prints each one with its rows from `USER_ERRORS`, then raises
    `ORA-20990: new invalid objects after <path>`. `whenever sqlerror` ends the session.
-
-**Why reading the list first misses nothing.** Oracle marks an object `INVALID` as soon as it is
-broken, without being compiled. A script can leave a new invalid object in two ways, and both show
-in the first read:
-
-- An object the script creates or replaces fails to compile, such as a package body with an error.
-  Oracle stores it as `INVALID` at once.
-- A DDL change invalidates the objects that depend on it (Section 3, item 4). They show `INVALID`
-  until something compiles them.
-
-The compile in step 4 is needed only to tell the second case apart from a real error: a dependent
-object that recompiles cleanly does not fail the step. So it runs only when step 2 finds something.
-
-**Cost.** Measured on 15 December 2026 (Section 17.1, question 2), reading the list took under 1 ms
-and `compile_schema` took about 0.8 seconds even with nothing to compile. Most steps leave nothing
-invalid, so most steps never compile. In a build from empty, tables come before the code that uses
-them, so table DDL has no dependents to invalidate. Compiles happen mainly in upgrades, about once
-per table change.
-
-**The schema is changed less.** The check compiles only when the step left something new. An object
-left invalid by an earlier run is not recompiled by every later step.
 
 An object that was invalid before the step and is still invalid after it does not fail the step.
 It is listed in the log as `[CHECK] still invalid: <type> <name>`, so it stays visible.
@@ -477,11 +430,7 @@ A run is FAILURE if any of these is true:
 
 - SQLcl exits with a code other than 0.
 - The log has a line that starts with `ORA-`, `PLS-` or `SP2-`, or with `Unknown connection`.
-  This is the v1 rule.
-- The log has a line that starts with `SQL Error: ORA-`, `SQL Error: PLS-` or `SQL Error: SP2-`,
-  which is how SQLcl reports an error in a SQL statement.
-- The log has a line that starts with `Unknown Command`. SQLcl reports a line it cannot parse this
-  way, does not act on `whenever sqlerror`, and carries on, so v1 logged such runs as SUCCESS.
+  This is the current rule.
 - The log has no `[RUN] END` line.
 
 Otherwise the run is SUCCESS.
@@ -653,24 +602,11 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
 
 ### 17.1 Open questions
 
-1. **Substitution character.** Answered on 15 December 2026, offline with SQLcl 26.3.2 under
-   `/nolog`. SQLcl accepts `¬` under `set define` and reads it correctly from UTF-8 files run with
-   `@`, including `¬name..` before a dot, the positional `¬1.` and a nested `@¬step. <path>`. It
-   fails on stdin, which SQLcl decodes as Latin-1 whatever `LANG`, `LC_ALL`, `file.encoding` or
-   `stdin.encoding` is set to. So the runner writes the session to a file (Section 8).
+1. **Substitution character.** Does SQLcl 26.3 accept `¬` under `set define`, and read it from
+   UTF-8 files? If not, choose another character that appears in no consumer's SQL (Section 7.3).
 2. **Cost of `compile_schema`.** How long does `dbms_utility.compile_schema(user, false)` take on
    ai-live-hub's largest demo schema when nothing is invalid? If it takes more than 1 second, the
    tree-run check could read headers after all, and skip leaves marked `Changes objects: no`.
-   Partly answered on 15 December 2026, on `ROAD_KIT_DEV` (quoratedb, 146 objects, none invalid),
-   not on ai-live-hub's largest schema. `compile_schema(user, false)` took 1.86 seconds on the
-   first call and 0.79 seconds on each of the next two. The invalid-object list query of
-   Section 10.3 took under 1 ms after the first call. At 0.79 seconds a step, a tree of 400 steps
-   would spend about 5 minutes compiling nothing.
-   Decided by Simon on 15 December 2026: the check reads the invalid list first, and calls
-   `compile_schema` only when the list holds a new object (Section 10.2). So the check costs under
-   1 ms in most steps, and the idea of skipping leaves marked `Changes objects: no` is dropped. The
-   cost on ai-live-hub's largest schema matters less now, because it is paid only when a step
-   leaves something invalid.
 3. **Client-side timing.** Does SQLcl support `timing start <name>` and `timing stop`? If so, the
    step script could print a client-side elapsed time next to the database one. The difference
    would show network time.
@@ -690,24 +626,13 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
      the task can be done for another schema (for example, a schema-qualified credential name).
 6. **ai-live-hub's copy.** Its `bin/run-sql.sh` differs from upstream by 51 lines. Its changes need
    reviewing before v2 replaces it.
-7. **SQLcl's setup calls in each new session.** About 40 of the 57 round trips in one connect and
-   exit are calls SQLcl makes before the first statement (Section 3, item 5). Can a SQLcl setting,
-   startup option or `login.sql` choice skip them? If so, each connection on a far database would
-   drop from about 19 seconds to about 6, with or without v2. This is measured against a far
-   database, where the round trip is 150 ms or more.
-   Partly answered on 15 December 2026 against quoratedb in uk-cardiff-1, where the TCP round trip
-   from the Mac is about 18 ms. A connect, one select and exit took about 3.0 seconds, against
-   0.68 seconds for SQLcl started with `/nolog`. `-noupdates` and `-nohistory` made no difference.
-   `sql -help` lists no option that skips the setup calls. The schema cannot read `v$statname`, so
-   the calls were not counted here. On a near database the setup calls cost about 1 second at most
-   (57 round trips at 18 ms), and most of the 3 seconds is client time. Whether `login.sql` or a
-   `set ddl` setting removes the calls still needs a far database and a packet capture.
 
 ### 17.2 Related changes, decided separately
 
-These came out of the same review and are not part of this specification. Parallel DML off was on
-this list in version 0.1. It was agreed on 13 December and is now in Section 8.
+These came out of the same review and are not part of this specification:
 
+- Start every session with `alter session disable parallel dml`. This is from the build-evidence
+  review (ORA-12801 and ORA-12860 in the history).
 - A read mode for ad-hoc queries, for example `run-sql.sh --env dev --query "select ..."`, logged
   like any other run. 25% of agent SQL calls bypass the runner today, almost all of them reads.
 - Install the runner once on the PATH. Each repository would keep only its configuration and
@@ -720,34 +645,6 @@ this list in version 0.1. It was agreed on 13 December and is now in Section 8.
 ## 18. Consumers
 
 Installed copies of the runner are in road-kit, road-cal, road-blogger, quorate, road-tracker,
-road-planner, road-beacon, road-ks, select-ai, data-engines and ai-live-hub. Each moves to v2 by
-reinstalling, then following Section 15.3. ai-live-hub's copy is reviewed first (Section 17.1,
-question 6).
-
-aida is the twelfth consumer, but it has no installed copy. It runs a stale fork of an older runner
-in its own `bin/` (atlas ledger L-02). It moves to v2 only when that fork is replaced by an installed
-copy. An atlas ledger entry should track the rollout, so
+road-planner, road-beacon, road-ks, aida, select-ai, data-engines and ai-live-hub. Each moves to v2
+by reinstalling, then following Section 15.3. An atlas ledger entry should track the rollout, so
 each repository's progress is checkable.
-
----
-
-## 19. Build order
-
-Agreed in the build-evidence action plan of 15 December 2026. Tree runs come before the intent
-header because they save the most time on a far database (Section 3, item 5). Tree runs depend on
-parts of other sections, so each phase below names what it takes from them.
-
-1. **Phase 1. Parallel DML off and the spikes.** The `alter session disable parallel dml` line in
-   Section 8, with an offline test that the session sends it. The spikes for Section 17.1,
-   questions 1, 2, 5 and 7.
-2. **Phase 2. Tree runs and per-step timing.** Sections 9 and 9.4, with what they need:
-   - Section 7 and the session of Section 8, so that `¬step.` and the configuration files work;
-   - the tree reader of Section 9.1 and the substitution-variable check of Section 6.5, without
-     the header checks of Sections 6.1 to 6.4;
-   - the failed-step and first-error lines of Section 12.1, which close B-06;
-   - the `steps` table of Section 14.3, filled from `[STEP]` lines, with the intent columns empty.
-   The compile check is not built yet, so every END line shows `new_invalid=skipped`, and the
-   current USER_ERRORS query stays until phase 3 replaces it.
-3. **Phase 3. The rest.** The intent header (Section 5), the checks before connecting (Sections 6.1
-   to 6.4), the compile check (Section 10), the expected-objects check (Section 11), the remaining
-   log and history changes (Sections 13 and 14), and the tools of Section 15.

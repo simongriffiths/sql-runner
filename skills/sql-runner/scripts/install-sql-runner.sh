@@ -53,31 +53,10 @@ TARGET_DIR="$(cd "${TARGET_DIR}" && pwd)"
 copy_from_root() {
   local source_root="$1"
 
-  # Run from a consumer's own copy of the skill, auto mode finds the consumer itself as the source.
-  # Copying onto itself would install nothing new, and removing bin/sql-runner/ below would delete
-  # the only copy.
-  if [[ "$(cd "${source_root}" && pwd -P)" = "$(cd "${TARGET_DIR}" && pwd -P)" ]]; then
-    echo "[ERROR] The sql-runner source is the target itself: ${TARGET_DIR}" >&2
-    echo "[ERROR] Run the installer from a sql-runner checkout, or use --source git" >&2
-    exit 2
-  fi
-
   mkdir -p "${TARGET_DIR}/bin" "${TARGET_DIR}/config" "${TARGET_DIR}/examples" "${TARGET_DIR}/docs"
 
   cp "${source_root}/bin/"*.sh "${TARGET_DIR}/bin/"
   chmod +x "${TARGET_DIR}/bin/"*.sh
-
-  # The runner's own SQL files and the tree reader: step.sql, run_begin.sql, run_end.sql, read_tree.py.
-  # The folder is replaced whole, so a file removed upstream does not linger.
-  rm -rf "${TARGET_DIR}/bin/sql-runner"
-  mkdir -p "${TARGET_DIR}/bin/sql-runner"
-  cp "${source_root}/bin/sql-runner/"* "${TARGET_DIR}/bin/sql-runner/"
-
-  # Each environment's substitution variables go in config/defines/<env>.sql. Create the folder only.
-  if [[ ! -d "${TARGET_DIR}/config/defines" ]]; then
-    mkdir -p "${TARGET_DIR}/config/defines"
-    echo "[INFO] Created config/defines/; add <env>.sql files of define commands as needed"
-  fi
 
   cp "${source_root}/config/connections.conf.example" "${TARGET_DIR}/config/connections.conf.example"
   cp "${source_root}/examples/verify-connection.sql" "${TARGET_DIR}/examples/verify-connection.sql"

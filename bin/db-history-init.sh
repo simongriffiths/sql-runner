@@ -64,30 +64,6 @@ on runs(script);
 
 create index if not exists runs_idx_git
 on runs(git_commit);
-
--- One row per [STEP] BEGIN line of a run. The intent columns stay empty until the log carries
--- each step's [INTENT] lines. ended_at and elapsed_s are empty for a failed step, and new_invalid
--- is empty when the compile check was skipped.
-create table if not exists steps (
-    run_id           text not null references runs(run_id),
-    seq              integer not null,
-    depth            integer not null,
-    script           text not null,
-    purpose          text,
-    runs_on          text,
-    changes_objects  text,
-    destructive      text,
-    expected_objects text,
-    began_at         text not null,
-    ended_at         text,
-    elapsed_s        real,
-    new_invalid      integer,
-    status           text not null,
-    primary key (run_id, seq)
-);
-
-create index if not exists steps_idx_script
-on steps(script);
 SQL
 
 if ! sqlite3 "${DB_HISTORY_FILE}" <<'SQL' >/dev/null 2>&1
@@ -167,7 +143,9 @@ action_excerpt() {
 
 key_errors() {
   local file="$1"
-  db_history_error_lines "${file}" | compact_stream || true
+  grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^Unknown connection\b)' "${file}" 2>/dev/null |
+    head -5 |
+    compact_stream || true
 }
 
 derive_env_from_path() {
@@ -278,7 +256,7 @@ import_log() {
     "${log_sha256}"
 }
 
-sqlite3 "${DB_HISTORY_FILE}" 'delete from steps; delete from runs;'
+sqlite3 "${DB_HISTORY_FILE}" 'delete from runs;'
 if db_history_fts_available; then
   sqlite3 "${DB_HISTORY_FILE}" 'delete from runs_fts;'
 fi
