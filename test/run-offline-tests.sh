@@ -31,6 +31,77 @@ cp "${PROJECT_ROOT}/test/fixtures/logs/dev/runs/20260101_010203_sample_success_1
   DB_HISTORY_FILE="${WORK_DIR}/fixture-history.sqlite" bin/db-history-similar.sh "fixture package" >/dev/null
 )
 
+# expect_eq <label> <expected> <actual>
+expect_eq() {
+  if [[ "$2" != "$3" ]]; then
+    echo "[FAIL] $1: expected '$2', got '$3'" >&2
+    exit 1
+  fi
+}
+
+# Steps history: every fixture log is indexed. The sample log is from before v2 and has no [STEP]
+# lines, so it gives a runs row and no steps rows.
+STEPS_ROOT="${WORK_DIR}/steps-repo"
+mkdir -p "${STEPS_ROOT}/logs/dev/runs"
+cp -R "${PROJECT_ROOT}/bin" "${STEPS_ROOT}/bin"
+cp "${PROJECT_ROOT}"/test/fixtures/logs/dev/runs/*.log "${STEPS_ROOT}/logs/dev/runs/"
+STEPS_DB="${WORK_DIR}/steps-history.sqlite"
+steps_sql() {
+  sqlite3 "${STEPS_DB}" "$1"
+}
+LEAF_RUN=20261215_100000_leaf_success_201
+TREE_RUN=20261215_110000_tree_success_202
+FAILED_RUN=20261215_120000_tree_failure_203
+SAMPLE_RUN=20260101_010203_sample_success_123
+
+DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-init.sh" --schema-only
+expect_eq 'steps table from --schema-only' 1 \
+  "$(steps_sql "select count(*) from sqlite_master where type = 'table' and name = 'steps';")"
+expect_eq 'steps script index' 1 \
+  "$(steps_sql "select count(*) from sqlite_master where type = 'index' and name = 'steps_idx_script';")"
+
+for PASS in 1 2; do
+  DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-init.sh" --rebuild >/dev/null
+  expect_eq "runs after rebuild ${PASS}" 4 "$(steps_sql 'select count(*) from runs;')"
+  expect_eq "steps after rebuild ${PASS}" 8 "$(steps_sql 'select count(*) from steps;')"
+  expect_eq "leaf steps after rebuild ${PASS}" 1 "$(steps_sql "select count(*) from steps where run_id = '${LEAF_RUN}';")"
+  expect_eq "tree steps after rebuild ${PASS}" 4 "$(steps_sql "select count(*) from steps where run_id = '${TREE_RUN}';")"
+  expect_eq "failed-run steps after rebuild ${PASS}" 3 "$(steps_sql "select count(*) from steps where run_id = '${FAILED_RUN}';")"
+  expect_eq "sample steps after rebuild ${PASS}" 0 "$(steps_sql "select count(*) from steps where run_id = '${SAMPLE_RUN}';")"
+done
+expect_eq 'sample run still indexed' SUCCESS "$(steps_sql "select status from runs where run_id = '${SAMPLE_RUN}';")"
+
+expect_eq 'leaf step' '1|1|tree/10_a.sql|0.25|ok|' \
+  "$(steps_sql "select seq, depth, script, elapsed_s, status, new_invalid from steps where run_id = '${LEAF_RUN}';")"
+expect_eq 'tree seq, depth and script order' \
+  '1|1|tree/00_root.sql 2|2|tree/10_a.sql 3|2|tree/20_b.sql 4|2|tree/30_c.sql' \
+  "$(steps_sql "select seq || '|' || depth || '|' || script from steps where run_id = '${TREE_RUN}' order by seq;" | tr '\n' ' ' | sed 's/ $//')"
+expect_eq 'tree root times' '2026-12-15T19:15:17.251Z|2026-12-15T19:15:21.001Z|3.75' \
+  "$(steps_sql "select began_at, ended_at, elapsed_s from steps where run_id = '${TREE_RUN}' and seq = 1;")"
+expect_eq 'tree leaf elapsed' 0.701 \
+  "$(steps_sql "select elapsed_s from steps where run_id = '${TREE_RUN}' and script = 'tree/10_a.sql';")"
+expect_eq 'tree steps all ok, new_invalid skipped' '4|0|0' \
+  "$(steps_sql "select sum(status = 'ok'), sum(new_invalid is not null), sum(purpose is not null) from steps where run_id = '${TREE_RUN}';")"
+expect_eq 'failed-run statuses' \
+  '1|tree/00_root.sql|failed|| 2|tree/10_a.sql|ok|2026-12-15T12:00:02.125Z|0.625 3|tree/20_b.sql|failed||' \
+  "$(steps_sql "select seq, script, status, ended_at, elapsed_s from steps where run_id = '${FAILED_RUN}' order by seq;" | tr '\n' ' ' | sed 's/ $//')"
+
+STEPS_OUT="${WORK_DIR}/steps.out"
+DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-steps.sh" "${TREE_RUN}" >"${STEPS_OUT}"
+grep -q '^seq ' "${STEPS_OUT}"
+for STEP_SCRIPT in tree/00_root.sql tree/10_a.sql tree/20_b.sql tree/30_c.sql; do
+  grep -qF "${STEP_SCRIPT}" "${STEPS_OUT}"
+done
+grep -qF '  tree/30_c.sql' "${STEPS_OUT}"
+expect_eq 'db-history-steps.sh rows' 6 "$(wc -l <"${STEPS_OUT}" | tr -d ' ')"
+DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-steps.sh" 20261215_12 | grep -q failed
+DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-steps.sh" "${SAMPLE_RUN}" | grep -q 'no recorded steps'
+set +e
+DB_HISTORY_FILE="${STEPS_DB}" "${STEPS_ROOT}/bin/db-history-steps.sh" >/dev/null 2>&1
+STEPS_NO_ARG_EXIT=$?
+set -e
+expect_eq 'db-history-steps.sh with no argument' 2 "${STEPS_NO_ARG_EXIT}"
+
 CONFIG_FILE="${WORK_DIR}/connections.conf"
 printf 'dev = saved_dev\n' >"${CONFIG_FILE}"
 
@@ -388,6 +459,12 @@ for CANNED in "${CANNED_ECHO_OFF}" "${CANNED_ECHO_ON}"; do
   expect_out '[ERROR] first error: ORA-00942: table or view does not exist'
   expect_out '[ERROR] log: logs/dev/runs/'
 done
+
+# The runner indexes the steps of each run as it ends, and the failed steps have no END.
+TREE_RUN_ID="$(sed -n 's|^\[ERROR\] log: logs/dev/runs/\(.*\)\.log$|\1|p' "${RUN_OUT}")"
+[[ -n "${TREE_RUN_ID}" ]]
+expect_eq 'runner-indexed steps' '1|failed 2|ok 3|failed 4|ok' \
+  "$(sqlite3 "${WORK_DIR}/tree-history.sqlite" "select seq || '|' || status from steps where run_id = '${TREE_RUN_ID}' order by seq;" | tr '\n' ' ' | sed 's/ $//')"
 
 # A leaf run names no failed step.
 FAKE_LOG="${CANNED_NO_END}" run_tree 1 tree/leaf.sql

@@ -1,0 +1,92 @@
+[INFO] START
+
+[INFO] RUN_ID=20261215_110000_tree_success_202
+[INFO] ENV=dev
+[INFO] CONNECTION=sample_dev
+[INFO] SCRIPT=tree/00_root.sql
+[INFO] SCRIPT_PATH=/tmp/sql-runner/tree/00_root.sql
+[INFO] SCRIPT_SHA256=abc
+[INFO] RUN_MODE=tree
+[INFO] TREE_SCRIPTS=4
+[INFO] GIT_COMMIT=def5678
+[INFO] GIT_DIRTY=false
+[INFO] LOG_LEVEL=normal
+[INFO] TIMESTAMP=20261215_110000
+[INFO] LOG_FILE=/tmp/sql-runner/logs/dev/runs/20261215_110000_tree_success_202.log
+[INFO] config/defines/dev.sql not found; no configuration defines loaded
+
+[INTENT]
+
+[END INTENT]
+
+[ACTION]
+
+Session altered.
+
+Elapsed: 00:00:00.118
+Elapsed: 00:00:00.333
+[STEP] BEGIN tree/00_root.sql 2026-12-15T19:15:17.251Z depth=1
+
+[STEP] BEGIN tree/10_a.sql 2026-12-15T19:15:17.873Z depth=2
+
+
+[1mCONNECTED_USER[m    
+_________________ 
+SAMPLE_DEV        
+
+1 row selected. 
+
+Elapsed: 00:00:00.045
+Elapsed: 00:00:00.145
+[STEP] END tree/10_a.sql 2026-12-15T19:15:18.574Z depth=2 elapsed=0.701s new_invalid=skipped
+
+Elapsed: 00:00:01.171
+[STEP] BEGIN tree/20_b.sql 2026-12-15T19:15:19.061Z depth=2
+
+old:select '¬example_name.' as example_name from dual
+new:select 'sql_runner_tree_example' as example_name from dual
+
+[1mEXAMPLE_NAME[m               
+__________________________ 
+sql_runner_tree_example    
+
+1 row selected. 
+
+Elapsed: 00:00:00.018
+Elapsed: 00:00:00.200
+[STEP] END tree/20_b.sql 2026-12-15T19:15:19.551Z depth=2 elapsed=0.490s new_invalid=skipped
+
+Elapsed: 00:00:00.963
+[STEP] BEGIN tree/30_c.sql 2026-12-15T19:15:20.040Z depth=2
+
+
+[1mUTC_NOW[m                     
+___________________________ 
+2026-12-15T19:15:20.196Z    
+
+1 row selected. 
+
+Elapsed: 00:00:00.023
+Elapsed: 00:00:00.120
+[STEP] END tree/30_c.sql 2026-12-15T19:15:20.531Z depth=2 elapsed=0.491s new_invalid=skipped
+
+Elapsed: 00:00:00.975
+Elapsed: 00:00:03.364
+[STEP] END tree/00_root.sql 2026-12-15T19:15:21.001Z depth=1 elapsed=3.750s new_invalid=skipped
+
+Elapsed: 00:00:04.317
+[INFO] USER_ERRORS_CHECK
+
+
+0 rows selected. 
+
+Elapsed: 00:00:00.022
+[RUN] END 2026-12-15T19:15:21.520Z
+
+Elapsed: 00:00:00.450
+[OUTCOME]
+STATUS=SUCCESS
+SQLCL_EXIT=0
+
+[INFO] SQLCL_EXIT=0
+[INFO] END

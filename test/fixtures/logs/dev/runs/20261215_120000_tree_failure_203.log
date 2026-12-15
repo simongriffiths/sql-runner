@@ -1,0 +1,47 @@
+[INFO] START
+
+[INFO] RUN_ID=20261215_120000_tree_failure_203
+[INFO] ENV=dev
+[INFO] CONNECTION=sample_dev
+[INFO] SCRIPT=tree/00_root.sql
+[INFO] SCRIPT_PATH=/tmp/sql-runner/tree/00_root.sql
+[INFO] SCRIPT_SHA256=abc
+[INFO] RUN_MODE=tree
+[INFO] TREE_SCRIPTS=4
+[INFO] GIT_COMMIT=def5678
+[INFO] GIT_DIRTY=false
+[INFO] LOG_LEVEL=normal
+[INFO] TIMESTAMP=20261215_120000
+[INFO] LOG_FILE=/tmp/sql-runner/logs/dev/runs/20261215_120000_tree_failure_203.log
+[INFO] config/defines/dev.sql not found; no configuration defines loaded
+
+[INTENT]
+
+[END INTENT]
+
+[ACTION]
+
+Session altered.
+
+[STEP] BEGIN tree/00_root.sql 2026-12-15T12:00:01.000Z depth=1
+
+[STEP] BEGIN tree/10_a.sql 2026-12-15T12:00:01.500Z depth=2
+
+1 row selected. 
+
+Elapsed: 00:00:00.045
+[STEP] END tree/10_a.sql 2026-12-15T12:00:02.125Z depth=2 elapsed=0.625s new_invalid=skipped
+
+[STEP] BEGIN tree/20_b.sql 2026-12-15T12:00:02.600Z depth=2
+
+select * from missing_table
+              *
+ERROR at line 1:
+ORA-00942: table or view does not exist
+
+[OUTCOME]
+STATUS=FAILURE
+SQLCL_EXIT=1
+
+[INFO] SQLCL_EXIT=1
+[INFO] END

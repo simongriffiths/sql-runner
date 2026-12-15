@@ -278,6 +278,22 @@ Show a full run record:
 bin/db-history-show.sh <run_id-or-prefix>
 ```
 
+List the steps of a run, in the order they began, with depth, status, start time and elapsed
+seconds:
+
+```bash
+bin/db-history-steps.sh <run_id-or-prefix>
+```
+
+The `steps` table holds one row for each `[STEP] BEGIN` line in a run's log, keyed by `run_id` and
+`seq`. It is filled when the runner records a run and when `--rebuild` reads the logs. A step with an
+END line is `ok`. A step with no END line did not finish and is `failed`, together with the steps
+that enclose it. `new_invalid` is empty when the compile check was skipped. The intent columns
+(`purpose`, `runs_on`, `changes_objects`, `destructive`, `expected_objects`) stay empty until a later
+phase. Logs from before tree runs have no `[STEP]` lines and give no steps rows. The table is
+created with the rest of the schema. To fill it for runs recorded before it existed, run
+`bin/db-history-init.sh --rebuild`.
+
 ## Passwords
 
 `road-secrets` generates, stores and applies passwords for ROAD development and test environments. Nobody needs to choose or remember one. It also stores API keys for outside services. It keeps each password in the macOS login keychain and keeps the copies up to date: the database user's SQLcl saved connections, or a road-kit app's `config/local.env`. It refuses anything for production. The full design is in `spec/road-secrets-spec-v1.md`.

@@ -72,6 +72,109 @@ db_history_normalize_fts_query() {
     }'
 }
 
+db_history_steps_available() {
+  [[ -f "${DB_HISTORY_FILE}" ]] || return 1
+  sqlite3 "${DB_HISTORY_FILE}" "select 1 from sqlite_master where type = 'table' and name = 'steps';" 2>/dev/null | grep -q 1
+}
+
+# db_history_steps_sql <run_id> <log_file>: prints SQL that replaces the run's rows in steps with
+# the steps read from the log. Only lines that start with "[STEP] BEGIN " or "[STEP] END " count
+# (after removing ANSI codes and a trailing CR), so echoed commands are skipped. seq is the BEGIN
+# order. An END closes the latest open BEGIN with the same path and depth. A step with no END did not
+# finish: it is "failed", in a FAILURE run and, should one occur, in a SUCCESS run.
+db_history_steps_sql() {
+  local run_id="$1"
+  local log_file="$2"
+
+  awk -v run_id="${run_id}" '
+    function q(value) {
+      gsub(/'"'"'/, "'"'"''"'"'", value)
+      return "'"'"'" value "'"'"'"
+    }
+    # parse(): fills path, ts, depth, elapsed, invalid from the current line. Returns 0 when
+    # the line is malformed. The fixed fields are read from the end, so a path may hold spaces.
+    function parse(    n, i, f, key, val, start) {
+      n = split(line, f, " ")
+      depth = ""; elapsed = ""; invalid = ""
+      i = n
+      while (i > 3 && index(f[i], "=") > 0) {
+        key = substr(f[i], 1, index(f[i], "=") - 1)
+        val = substr(f[i], index(f[i], "=") + 1)
+        if (key == "depth") depth = val
+        else if (key == "elapsed") elapsed = val
+        else if (key == "new_invalid") invalid = val
+        else break
+        i--
+      }
+      if (depth !~ /^[0-9]+$/ || i < 4) return 0
+      ts = f[i]
+      path = f[3]
+      for (start = 4; start < i; start++) path = path " " f[start]
+      return 1
+    }
+    BEGIN {
+      esc = sprintf("%c", 27)
+      ansi = esc "\\[[0-9;?]*[A-Za-z]"
+      seq = 0
+      print ".bail on"
+      print "begin;"
+      print "delete from steps where run_id = " q(run_id) ";"
+    }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      gsub(ansi, "", line)
+      if (index(line, "[STEP] BEGIN ") == 1) {
+        if (!parse()) next
+        seq++
+        s_path[seq] = path; s_depth[seq] = depth; s_began[seq] = ts
+        s_open[seq] = 1
+      } else if (index(line, "[STEP] END ") == 1) {
+        if (!parse()) next
+        for (k = seq; k >= 1; k--) {
+          if (s_open[k] && s_path[k] == path && s_depth[k] == depth) {
+            s_open[k] = 0
+            s_ended[k] = ts
+            sub(/s$/, "", elapsed)
+            s_elapsed[k] = (elapsed ~ /^[0-9]+(\.[0-9]+)?$/) ? elapsed : ""
+            s_invalid[k] = (invalid ~ /^[0-9]+$/) ? invalid : ""
+            break
+          }
+        }
+      }
+    }
+    END {
+      for (k = 1; k <= seq; k++) {
+        if (s_open[k]) {
+          ended = "null"; el = "null"; inv = "null"; status = "failed"
+        } else {
+          ended = q(s_ended[k])
+          el = (s_elapsed[k] == "") ? "null" : s_elapsed[k]
+          inv = (s_invalid[k] == "") ? "null" : s_invalid[k]
+          status = "ok"
+        }
+        print "insert into steps (run_id, seq, depth, script, began_at, ended_at, elapsed_s, new_invalid, status) values (" \
+          q(run_id) ", " k ", " s_depth[k] ", " q(s_path[k]) ", " q(s_began[k]) ", " ended ", " el ", " inv ", " q(status) ");"
+      }
+      print "commit;"
+    }
+  ' "${log_file}"
+}
+
+# db_history_store_steps <run_id> <log_file>: re-indexes the run's steps. Does nothing when the
+# history has no steps table. A missing log leaves the run with no steps.
+db_history_store_steps() {
+  local run_id="$1"
+  local log_file="$2"
+
+  db_history_steps_available || return 0
+  if [[ ! -f "${log_file}" ]]; then
+    sqlite3 "${DB_HISTORY_FILE}" "delete from steps where run_id = $(db_history_quote "${run_id}");"
+    return
+  fi
+  db_history_steps_sql "${run_id}" "${log_file}" | sqlite3 "${DB_HISTORY_FILE}"
+}
+
 db_history_store_run() {
   local run_id="$1"
   local run_ts="$2"
@@ -164,6 +267,8 @@ on conflict(run_id) do update set
     log_file = excluded.log_file,
     log_sha256 = excluded.log_sha256;
 SQL
+
+  db_history_store_steps "${run_id}" "${log_file}" || return 1
 
   if db_history_fts_available; then
     sqlite3 "${DB_HISTORY_FILE}" <<SQL

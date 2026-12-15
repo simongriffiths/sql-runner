@@ -1,0 +1,49 @@
+[INFO] START
+
+[INFO] RUN_ID=20261215_100000_leaf_success_201
+[INFO] ENV=dev
+[INFO] CONNECTION=sample_dev
+[INFO] SCRIPT=tree/10_a.sql
+[INFO] SCRIPT_PATH=/tmp/sql-runner/tree/10_a.sql
+[INFO] SCRIPT_SHA256=abc
+[INFO] RUN_MODE=leaf
+[INFO] TREE_SCRIPTS=1
+[INFO] GIT_COMMIT=def5678
+[INFO] GIT_DIRTY=false
+[INFO] LOG_LEVEL=normal
+[INFO] TIMESTAMP=20261215_100000
+[INFO] LOG_FILE=/tmp/sql-runner/logs/dev/runs/20261215_100000_leaf_success_201.log
+[INFO] config/defines/dev.sql not found; no configuration defines loaded
+
+[INTENT]
+
+[END INTENT]
+
+[ACTION]
+
+Session altered.
+
+[STEP] BEGIN tree/10_a.sql 2026-12-15T10:00:01.000Z depth=1
+
+[1mCONNECTED_USER[m    
+_________________ 
+SAMPLE_DEV        
+
+1 row selected. 
+
+Elapsed: 00:00:00.045
+[STEP] END tree/10_a.sql 2026-12-15T10:00:01.250Z depth=1 elapsed=0.250s new_invalid=skipped
+
+[INFO] USER_ERRORS_CHECK
+
+
+0 rows selected. 
+
+[RUN] END 2026-12-15T10:00:01.400Z
+
+[OUTCOME]
+STATUS=SUCCESS
+SQLCL_EXIT=0
+
+[INFO] SQLCL_EXIT=0
+[INFO] END
