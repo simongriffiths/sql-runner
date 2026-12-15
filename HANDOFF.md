@@ -1,7 +1,7 @@
 # HANDOFF
 
 Current state of the run-sql v2 build. Spec: `spec/run-sql-v2-spec-v1.md`, build order in Section 19.
-Branch: `run-sql-v2`. Nothing is pushed.
+Branch: `run-sql-v2`, pushed to origin on 15 December 2026. Not merged into main.
 
 ## Phase 1: parallel DML off and the spikes (approved by Simon, 15 December 2026)
 
@@ -41,4 +41,3 @@ Built, reviewed and checked on dev. Rulings and departures from the spec are in 
 
 - Whether the compile check reads the invalid list first and calls `compile_schema` only when it holds a new object (spec 17.1, question 2). This saves about 0.8 s a step, or about 5 minutes over 400 steps.
 - Whether to measure spike 2 on ai-live-hub's largest schema and spike 3 on a far database (adbdemo) before phase 3.
-- Whether to push `run-sql-v2`. Nothing is pushed.
