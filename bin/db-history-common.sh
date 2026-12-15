@@ -78,8 +78,10 @@ db_history_steps_available() {
 }
 
 # db_history_steps_sql <run_id> <log_file>: prints SQL that replaces the run's rows in steps with
-# the steps read from the log. Only lines that start with "[STEP] BEGIN " or "[STEP] END " count
-# (after removing ANSI codes and a trailing CR), so echoed commands are skipped. seq is the BEGIN
+# the steps read from the log. Only lines that start with "[STEP] BEGIN " or "[STEP] END " and end
+# with run=<the run id> count (after removing ANSI codes and a trailing CR), so echoed commands and
+# lines a script prints itself are skipped. In the run= field, any character of the run id other
+# than a letter, digit, "_", "." or "-" is "_", as bin/run-sql.sh writes it. seq is the BEGIN
 # order. An END closes the latest open BEGIN with the same path and depth. A step with no END did not
 # finish: it is "failed", in a FAILURE run and, should one occur, in a SUCCESS run.
 db_history_steps_sql() {
@@ -95,7 +97,7 @@ db_history_steps_sql() {
     # the line is malformed. The fixed fields are read from the end, so a path may hold spaces.
     function parse(    n, i, f, key, val, start) {
       n = split(line, f, " ")
-      depth = ""; elapsed = ""; invalid = ""
+      depth = ""; elapsed = ""; invalid = ""; run = ""
       i = n
       while (i > 3 && index(f[i], "=") > 0) {
         key = substr(f[i], 1, index(f[i], "=") - 1)
@@ -103,10 +105,11 @@ db_history_steps_sql() {
         if (key == "depth") depth = val
         else if (key == "elapsed") elapsed = val
         else if (key == "new_invalid") invalid = val
+        else if (key == "run") run = val
         else break
         i--
       }
-      if (depth !~ /^[0-9]+$/ || i < 4) return 0
+      if (depth !~ /^[0-9]+$/ || i < 4 || run != want_run) return 0
       ts = f[i]
       path = f[3]
       for (start = 4; start < i; start++) path = path " " f[start]
@@ -116,14 +119,16 @@ db_history_steps_sql() {
       esc = sprintf("%c", 27)
       ansi = esc "\\[[0-9;?]*[A-Za-z]"
       seq = 0
+      want_run = run_id
+      gsub(/[^A-Za-z0-9_.-]/, "_", want_run)
       print ".bail on"
       print "begin;"
       print "delete from steps where run_id = " q(run_id) ";"
     }
     {
       line = $0
-      sub(/\r$/, "", line)
       gsub(ansi, "", line)
+      sub(/[ \t\r]+$/, "", line)
       if (index(line, "[STEP] BEGIN ") == 1) {
         if (!parse()) next
         seq++

@@ -19,7 +19,7 @@ Usage: bin/run-sql.sh --env <name> --script <file.sql> [--log-level normal|debug
 
 The script and every script it calls with @¬step. <path> run in one SQLcl session.
 Exit codes: 0 success, 1 failure during the run, 2 bad arguments or configuration,
-6 undefined substitution variable or a script tree that cannot be read.
+6 a script tree that cannot be run (nothing is sent to the database).
 
 Connection names are loaded from config/connections.conf by default.
 Override with SQL_RUNNER_CONFIG=/path/to/connections.conf.
@@ -205,7 +205,7 @@ TREE_OUTPUT="$(
     --root "${PROJECT_ROOT}" \
     --script "${SCRIPT_PATH}" \
     --defines "${DEFINES_FILE}" \
-    --defined "step,run_mode,_sr_echo"
+    --defined "step,run_mode,_sr_echo,_sr_run"
 )"
 TREE_EXIT=$?
 set -e
@@ -282,6 +282,10 @@ TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 SCRIPT_NAME="$(basename "${SCRIPT_PATH}")"
 SCRIPT_STEM="${SCRIPT_NAME%.sql}"
 RUN_ID="${TIMESTAMP}_${SCRIPT_STEM}_$$"
+# step.sql and run_end.sql end their lines with run=<RUN_TOKEN>, and only such lines are read, so a
+# line a script prints cannot pass for one. The token is the run id with anything but letters,
+# digits, "_", "." and "-" made "_", as bin/db-history-common.sh does.
+RUN_TOKEN="${RUN_ID//[^A-Za-z0-9_.-]/_}"
 LOG_DIR="${PROJECT_ROOT}/logs/${ENV_NAME}/runs"
 LOG_FILE="${LOG_DIR}/${RUN_ID}.log"
 LOG_REL="$(project_relative "${LOG_FILE}")"
@@ -370,6 +374,7 @@ EOF2
     echo "@${DEFINES_REL}"
   fi
   echo "define _sr_echo = ${ECHO_VALUE}"
+  echo "define _sr_run = ${RUN_TOKEN}"
   echo "define step = bin/sql-runner/step.sql"
   echo "define run_mode = ${RUN_MODE}"
   echo "@bin/sql-runner/run_begin.sql"
@@ -393,29 +398,62 @@ EOF2
 } >"${SESSION_FILE}"
 
 # Run the session from the project root and capture all output. In debug mode mirror it to the console.
+# SQLcl runs without -S, as in v1: under -S, SQLcl 26.3.2 prints nothing for `set echo on`, so a debug
+# log would not show the statements. The banner and the "SQL>" prompts this adds never start with
+# an error code, "[STEP] " or "[RUN] ".
 set +e
 if [[ "${LOG_LEVEL}" = "debug" ]]; then
-  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -S -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
+  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
     tee -a "${LOG_FILE}"
 else
-  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -S -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
+  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
     tee -a "${LOG_FILE}" >/dev/null
 fi
 SQLCL_EXIT=${PIPESTATUS[0]}
 set -e
 
-# Any ORA-, PLS- or SP2- line, or a connection failure, fails the run even if SQLcl exited 0. The exit
-# code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
-# number is a multiple of 256 (ORA-01536, quota exceeded) used to exit 0 and be logged as SUCCESS.
-FIRST_ERROR="$(grep -E '^(ORA|PLS|SP2)-[0-9]|^Unknown connection\b' "${LOG_FILE}" | head -n 1 || true)"
+# Any error line fails the run even if SQLcl exited 0. The exit code is "failure", never sql.sqlcode:
+# an exit code keeps only the low 8 bits, so an error whose number is a multiple of 256 (ORA-01536,
+# quota exceeded) used to exit 0 and be logged as SUCCESS. An error line is one that starts with
+# ORA-, PLS- or SP2-, or with SQLcl's "SQL Error: " before one of those, or "Unknown Command", or
+# "Unknown connection". SQLcl reports a line it cannot parse, such as a stray PL/SQL declaration,
+# with "Unknown Command" and does not trigger whenever sqlerror. The first error shows the ORA- text
+# without "SQL Error: ", and for "Unknown Command" the command from SQLcl's "In command -" line.
+first_error() {
+  awk '
+    { line = $0; sub(/[ \t\r]+$/, "", line) }
+    line ~ /^(ORA|PLS|SP2)-[0-9]/ || line ~ /^Unknown connection([^A-Za-z0-9_]|$)/ { print line; exit }
+    line ~ /^SQL Error: (ORA|PLS|SP2)-[0-9]/ { sub(/^SQL Error: /, "", line); print line; exit }
+    line ~ /^Unknown Command([: ]|$)/ {
+      if (line == "Unknown Command" && command != "") {
+        line = line ": " command
+      }
+      print line
+      exit
+    }
+    after_in_command { command = line; after_in_command = 0 }
+    line ~ /^In command -$/ { after_in_command = 1; command = "" }
+  ' "$1"
+}
+FIRST_ERROR="$(first_error "${LOG_FILE}")"
 if [[ "${SQLCL_EXIT}" -eq 0 && -n "${FIRST_ERROR}" ]]; then
   SQLCL_EXIT=1
 fi
 
 # A session that ends early without an error line, such as SQLcl's "Substitution cancelled" for an
-# undefined variable, never reaches run_end.sql. Only lines that start with "[RUN] " are read, so an
-# echoed command cannot match.
-if grep -q '^\[RUN\] END' "${LOG_FILE}"; then
+# undefined variable, never reaches run_end.sql. Only a line that starts with "[RUN] END " and ends
+# with this run's run= field counts, so neither an echoed command nor a script's own output can match.
+has_run_end() {
+  awk -v want="run=${RUN_TOKEN}" '
+    { line = $0; sub(/[ \t\r]+$/, "", line) }
+    index(line, "[RUN] END ") == 1 {
+      n = split(line, f, " ")
+      if (f[n] == want) { found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$1"
+}
+if has_run_end "${LOG_FILE}"; then
   HAS_RUN_END="yes"
 else
   HAS_RUN_END="no"
@@ -440,17 +478,26 @@ SQLCL_EXIT=${SQLCL_EXIT}
 [INFO] END
 EOF2
 
-# The failed step is the latest [STEP] BEGIN with no matching END (spec Section 9.2).
+# The failed step is the latest [STEP] BEGIN with no matching END (spec Section 9.2). Only lines that
+# end with this run's run= field count.
 failed_step() {
-  awk '
-    /^\[STEP\] BEGIN / {
-      path = $0
+  awk -v want="run=${RUN_TOKEN}" '
+    {
+      line = $0
+      sub(/[ \t\r]+$/, "", line)
+      n = split(line, f, " ")
+      if (f[n] != want) {
+        next
+      }
+    }
+    index(line, "[STEP] BEGIN ") == 1 {
+      path = line
       sub(/^\[STEP\] BEGIN /, "", path)
       sub(/ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[^ ]* depth=[0-9]+.*$/, "", path)
       open_steps[++depth] = path
       next
     }
-    /^\[STEP\] END / {
+    index(line, "[STEP] END ") == 1 {
       if (depth > 0) {
         depth--
       }
@@ -485,7 +532,7 @@ echo "[INFO] SQLCL_EXIT=${SQLCL_EXIT}"
 if declare -F db_history_store_run >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1; then
   if "${PROJECT_ROOT}/bin/db-history-init.sh" --schema-only >/dev/null 2>&1; then
     LOG_SHA256="$(db_history_hash_file "${LOG_FILE}")"
-    KEY_ERRORS="$(grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^Unknown connection\b)' "${LOG_FILE}" 2>/dev/null | head -5 | tr '\n' ' ' || true)"
+    KEY_ERRORS="$(grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^SQL Error: (ORA|PLS|SP2)-[0-9]|^Unknown Command|^Unknown connection\b)' "${LOG_FILE}" 2>/dev/null | head -5 | tr '\n' ' ' || true)"
     ACTION_EXCERPT="$(
       awk '
         /^\[ACTION\]$/ { inside = 1; next }

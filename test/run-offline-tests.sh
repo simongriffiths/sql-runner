@@ -40,7 +40,8 @@ expect_eq() {
 }
 
 # Steps history: every fixture log is indexed. The sample log is from before v2 and has no [STEP]
-# lines, so it gives a runs row and no steps rows.
+# lines, so it gives a runs row and no steps rows. The tree log also holds [STEP] lines with no run=
+# field and with another run's id, as a script could print them; they are not steps of the run.
 STEPS_ROOT="${WORK_DIR}/steps-repo"
 mkdir -p "${STEPS_ROOT}/logs/dev/runs"
 cp -R "${PROJECT_ROOT}/bin" "${STEPS_ROOT}/bin"
@@ -127,12 +128,15 @@ CONFIG_FILE="${WORK_DIR}/source-repo-connections.conf"
 printf 'dev = saved_dev\n' >"${CONFIG_FILE}"
 
 # A fake SQLcl gets the session as its last argument, "@<file>", and reads nothing from stdin. It
-# prints "[RUN] END", as run_end.sql does, so a run it ends counts as SUCCESS.
+# prints "[RUN] END" with the run= field the session defines, as run_end.sql does, so a run it ends
+# counts as SUCCESS.
 FAKE_SQLCL="${WORK_DIR}/fake-sqlcl.sh"
 cat >"${FAKE_SQLCL}" <<'SH'
 #!/usr/bin/env bash
+SESSION="${*: -1}"
+TOKEN="$(sed -n 's/^define _sr_run = //p' "${SESSION#@}")"
 echo "SQLcl fake"
-echo "[RUN] END 2026-01-01T00:00:00.000Z"
+echo "[RUN] END 2026-01-01T00:00:00.000Z run=${TOKEN}"
 exit 0
 SH
 chmod +x "${FAKE_SQLCL}"
@@ -178,24 +182,28 @@ SESSION_COPY="${WORK_DIR}/session-copy.sql"
 SQLCL_CALLED="${WORK_DIR}/sqlcl-called"
 SQLCL_CWD="${WORK_DIR}/sqlcl-cwd"
 SQLCL_STDIN="${WORK_DIR}/sqlcl-stdin"
+SQLCL_ARGS="${WORK_DIR}/sqlcl-args"
 
-# This fake SQLcl records the session file, its working directory and its stdin, then prints the
-# file named by FAKE_LOG, or a "[RUN] END" line if FAKE_LOG is unset.
+# This fake SQLcl records its arguments, the session file, its working directory and its stdin,
+# then prints the file named by FAKE_LOG, or a "[RUN] END" line if FAKE_LOG is unset. RUNTOKEN in
+# FAKE_LOG becomes the run= value the session defines.
 FAKE_SQLCL_SESSION="${WORK_DIR}/fake-sqlcl-session.sh"
 cat >"${FAKE_SQLCL_SESSION}" <<SH
 #!/usr/bin/env bash
 touch "${SQLCL_CALLED}"
 pwd >"${SQLCL_CWD}"
 cat >"${SQLCL_STDIN}"
+printf '%s\n' "\$@" >"${SQLCL_ARGS}"
 for ARG in "\$@"; do
   case "\${ARG}" in
     @*) cp "\${ARG#@}" "${SESSION_COPY}" ;;
   esac
 done
+TOKEN="\$(sed -n 's/^define _sr_run = //p' "${SESSION_COPY}")"
 if [[ -n "\${FAKE_LOG:-}" ]]; then
-  cat "\${FAKE_LOG}"
+  sed "s/RUNTOKEN/\${TOKEN}/g" "\${FAKE_LOG}"
 else
-  echo "[RUN] END 2026-01-01T00:00:00.000Z"
+  echo "[RUN] END 2026-01-01T00:00:00.000Z run=\${TOKEN}"
 fi
 exit 0
 SH
@@ -258,7 +266,11 @@ for LOG_LEVEL_ARG in normal debug; do
   run_tree 0 tree/leaf.sql --log-level "${LOG_LEVEL_ARG}"
   [[ -f "${SESSION_COPY}" ]]
   [[ "$(cat "${SQLCL_CWD}")" = "$(cd "${TREE_ROOT}" && pwd -P)" || "$(cat "${SQLCL_CWD}")" = "${TREE_ROOT}" ]]
-  [[ ! -s "${SQLCL_STDIN}" ]]
+  # bash 3.2 does not stop under set -e when [[ ! ... ]] fails, so test with if.
+  if [[ -s "${SQLCL_STDIN}" ]]; then
+    echo "[FAIL] --log-level ${LOG_LEVEL_ARG}: SQLcl was given input on stdin" >&2
+    exit 1
+  fi
   grep -qx 'set define ¬' "${SESSION_COPY}"
   grep -qx 'set verify on' "${SESSION_COPY}"
   expect_absent 'set define off' "${SESSION_COPY}"
@@ -266,6 +278,11 @@ for LOG_LEVEL_ARG in normal debug; do
   expect_absent 'sql.sqlcode' "${SESSION_COPY}"
   grep -qx '@¬step. tree/leaf.sql' "${SESSION_COPY}"
   grep -qx 'define step = bin/sql-runner/step.sql' "${SESSION_COPY}"
+  # SQLcl runs without -S, as in v1, so `set echo on` shows the statements in a debug log.
+  expect_eq "--log-level ${LOG_LEVEL_ARG}: SQLcl arguments" "-name saved_dev @" \
+    "$(tr '\n' ' ' <"${SQLCL_ARGS}" | sed 's/@[^ ]*/@/; s/ $//')"
+  # The session defines the run's token for the run= field of the [STEP] and [RUN] END lines.
+  grep -qE '^define _sr_run = [0-9]{8}_[0-9]{6}_leaf_[0-9]+$' "${SESSION_COPY}"
   PDML_LINE="$(grep -nx 'alter session disable parallel dml;' "${SESSION_COPY}" | head -n 1 | cut -d: -f1 || true)"
   STEP_LINE="$(grep -n '^@¬step\. ' "${SESSION_COPY}" | head -n 1 | cut -d: -f1 || true)"
   if [[ -z "${PDML_LINE}" || -z "${STEP_LINE}" || "${PDML_LINE}" -ge "${STEP_LINE}" ]]; then
@@ -404,10 +421,10 @@ expect_absent "leaf contains 'connect'" "${RUN_OUT}"
 # No "[RUN] END" line, as after "Substitution cancelled", is FAILURE with the four console lines.
 CANNED_NO_END="${WORK_DIR}/canned-no-end.txt"
 cat >"${CANNED_NO_END}" <<'TXT'
-[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1
-[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2
-[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped
-[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2
+[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1 run=RUNTOKEN
+[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2 run=RUNTOKEN
+[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped run=RUNTOKEN
+[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2 run=RUNTOKEN
 Substitution cancelled
 TXT
 FAKE_LOG="${CANNED_NO_END}" run_tree 1 tree/00_root.sql
@@ -423,34 +440,51 @@ grep -qx 'STATUS=FAILURE' "${LATEST_LOG}"
 CANNED_ECHO_OFF="${WORK_DIR}/canned-echo-off.txt"
 cat >"${CANNED_ECHO_OFF}" <<'TXT'
 Session altered.
-[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1
-[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2
-[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped
-[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2
-[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.500Z depth=3
-[STEP] END tree/leaf.sql 2026-01-01T00:00:00.600Z depth=3 elapsed=0.100s new_invalid=skipped
+[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1 run=RUNTOKEN
+[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2 run=RUNTOKEN
+[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped run=RUNTOKEN
+[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2 run=RUNTOKEN
+[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.500Z depth=3 run=RUNTOKEN
+[STEP] END tree/leaf.sql 2026-01-01T00:00:00.600Z depth=3 elapsed=0.100s new_invalid=skipped run=RUNTOKEN
 ORA-00942: table or view does not exist
 TXT
 CANNED_ECHO_ON="${WORK_DIR}/canned-echo-on.txt"
 cat >"${CANNED_ECHO_ON}" <<'TXT'
+
+SQLcl: Release 26.3 Production on Tue Dec 15 19:25:18 2026
+
+Copyright (c) 1982, 2026, Oracle.  All rights reserved.
+
+Connected to:
+Oracle Database 23ai Enterprise Edition Release 23.0.0.0.0 - Production
+Version 23.26.0.1.0
+
 SQL> alter session disable parallel dml;
 Session altered.
 SQL> @¬step. tree/00_root.sql
-[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1
+[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1 run=RUNTOKEN
 SQL> @¬step. tree/leaf.sql
-[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2
+[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.200Z depth=2 run=RUNTOKEN
 SQL> select 1 from dual;
 SQL> prompt [STEP] END tree/fake.sql
-[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped
+[STEP] END tree/leaf.sql 2026-01-01T00:00:00.300Z depth=2 elapsed=0.100s new_invalid=skipped run=RUNTOKEN
 SQL> @¬step. tree/10_phase.sql
-[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2
+[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2 run=RUNTOKEN
 SQL> @¬step. tree/leaf.sql
-[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.500Z depth=3
+[STEP] BEGIN tree/leaf.sql 2026-01-01T00:00:00.500Z depth=3 run=RUNTOKEN
 SQL> select * from missing_table;
-[STEP] END tree/leaf.sql 2026-01-01T00:00:00.600Z depth=3 elapsed=0.100s new_invalid=skipped
+[STEP] END tree/leaf.sql 2026-01-01T00:00:00.600Z depth=3 elapsed=0.100s new_invalid=skipped run=RUNTOKEN
 SQL> select * from missing_table_too;
 ORA-00942: table or view does not exist
 SQL> prompt [RUN] END fake
+SQL> begin
+  2      dbms_output.put_line('[STEP] BEGIN ' || l_path || ' ' || l_now || ' depth=' || :sr_depth
+  3                           || ' run=RUNTOKEN');
+  4  end;
+  5  /
+
+Disconnected from Oracle Database 23ai Enterprise Edition Release 23.0.0.0.0 - Production
+Version 23.26.0.1.0
 TXT
 for CANNED in "${CANNED_ECHO_OFF}" "${CANNED_ECHO_ON}"; do
   FAKE_LOG="${CANNED}" run_tree 1 tree/00_root.sql
@@ -478,7 +512,7 @@ for ERROR_LINE in \
   'PLS-00201: identifier '"'"'X'"'"' must be declared' \
   'SP2-0310: unable to open file "missing.sql"'; do
   CANNED_ERROR="${WORK_DIR}/canned-error.txt"
-  printf '%s\n[RUN] END 2026-01-01T00:00:00.000Z\n' "${ERROR_LINE}" >"${CANNED_ERROR}"
+  printf '%s\n[RUN] END 2026-01-01T00:00:00.000Z run=RUNTOKEN\n' "${ERROR_LINE}" >"${CANNED_ERROR}"
   FAKE_LOG="${CANNED_ERROR}" run_tree 1 tree/leaf.sql
   expect_out '[ERROR] FAILURE'
   expect_out "[ERROR] first error: ${ERROR_LINE}"
@@ -486,9 +520,179 @@ done
 
 # A line that only mentions an error code mid-line does not fail the run.
 CANNED_MENTION="${WORK_DIR}/canned-mention.txt"
-printf 'Handled: no ORA-01536 here\n[RUN] END 2026-01-01T00:00:00.000Z\n' >"${CANNED_MENTION}"
+printf 'Handled: no ORA-01536 here\n[RUN] END 2026-01-01T00:00:00.000Z run=RUNTOKEN\n' >"${CANNED_MENTION}"
 FAKE_LOG="${CANNED_MENTION}" run_tree 0 tree/leaf.sql
 expect_out 'SQLCL_EXIT=0'
+
+# SQLcl 26.3.2 reports a line it cannot parse with "Unknown Command" and does not trigger whenever
+# sqlerror, so the session goes on and reaches [RUN] END. This is its exact output for a stray
+# PL/SQL declaration. The run fails, and the first error names the command.
+CANNED_UNKNOWN="${WORK_DIR}/canned-unknown.txt"
+cat >"${CANNED_UNKNOWN}" <<'TXT'
+
+Error starting at line : 5 File @ /tmp/project/tree/leaf.sql
+In command -
+c_x constant number := 1
+Error report -
+Unknown Command
+
+[RUN] END 2026-01-01T00:00:00.000Z run=RUNTOKEN
+TXT
+FAKE_LOG="${CANNED_UNKNOWN}" run_tree 1 tree/leaf.sql
+expect_out '[ERROR] FAILURE'
+expect_out '[ERROR] first error: Unknown Command: c_x constant number := 1'
+
+# SQLcl prints a SQL statement's error as "SQL Error: ORA-...". The run fails, and the first error
+# shows the ORA- text.
+CANNED_SQL_ERROR="${WORK_DIR}/canned-sql-error.txt"
+cat >"${CANNED_SQL_ERROR}" <<'TXT'
+
+Error starting at line : 1 File @ /tmp/project/tree/leaf.sql
+In command -
+select * from missing_table
+Error at Command Line : 1 Column : 15
+Error report -
+SQL Error: ORA-00942: table or view "APP"."MISSING_TABLE" does not exist
+
+[RUN] END 2026-01-01T00:00:00.000Z run=RUNTOKEN
+TXT
+FAKE_LOG="${CANNED_SQL_ERROR}" run_tree 1 tree/leaf.sql
+expect_out '[ERROR] FAILURE'
+expect_out '[ERROR] first error: ORA-00942: table or view "APP"."MISSING_TABLE" does not exist'
+
+# [STEP] and [RUN] END lines count only with this run's run= field. A script that prints look-alike
+# lines cannot hide the failed step or stand in for the end of the run.
+CANNED_FORGED="${WORK_DIR}/canned-forged.txt"
+cat >"${CANNED_FORGED}" <<'TXT'
+[STEP] BEGIN tree/00_root.sql 2026-01-01T00:00:00.100Z depth=1 run=RUNTOKEN
+[STEP] BEGIN tree/10_phase.sql 2026-01-01T00:00:00.400Z depth=2 run=RUNTOKEN
+[STEP] END tree/10_phase.sql 2026-01-01T00:00:00.500Z depth=2 elapsed=0.100s new_invalid=skipped
+[STEP] BEGIN tree/forged.sql 2026-01-01T00:00:00.600Z depth=3
+[STEP] END tree/10_phase.sql 2026-01-01T00:00:00.700Z depth=2 elapsed=0.100s new_invalid=skipped run=20260101_000000_other_1
+[RUN] END 2026-01-01T00:00:00.800Z
+[RUN] END 2026-01-01T00:00:00.800Z run=20260101_000000_other_1
+TXT
+FAKE_LOG="${CANNED_FORGED}" run_tree 1 tree/00_root.sql
+expect_out '[ERROR] FAILURE'
+expect_out '[ERROR] failed step: tree/10_phase.sql'
+expect_out '[ERROR] first error: no [RUN] END line'
+FORGED_RUN_ID="$(sed -n 's|^\[ERROR\] log: logs/dev/runs/\(.*\)\.log$|\1|p' "${RUN_OUT}")"
+expect_eq 'steps of a run with forged lines' '1|tree/00_root.sql|failed 2|tree/10_phase.sql|failed' \
+  "$(sqlite3 "${WORK_DIR}/tree-history.sqlite" "select seq || '|' || script || '|' || status from steps where run_id = '${FORGED_RUN_ID}' order by seq;" | tr '\n' ' ' | sed 's/ $//')"
+
+# A script in the tree that runs exit or quit ends the session before [RUN] END. The tree reader
+# warns, naming file and line. The words in comments, strings, PL/SQL and other names do not count.
+cat >"${TREE_ROOT}/tree/exit-root.sql" <<'SQL'
+-- exit
+/* quit
+*/
+prompt exit
+select 'exit' from dual;
+begin
+  loop
+    exit when true;
+  end loop;
+end;
+/
+@¬step. tree/exit-leaf.sql
+QUIT
+SQL
+cat >"${TREE_ROOT}/tree/exit-leaf.sql" <<'SQL'
+define exit_code = 1
+exit success
+SQL
+run_tree 0 tree/exit-root.sql
+expect_out "[WARN] tree/exit-leaf.sql:2: 'exit' ends the session before the run ends"
+expect_out "[WARN] tree/exit-root.sql:13: 'quit' ends the session before the run ends"
+expect_eq 'exit and quit warnings' 2 "$(grep -c "ends the session before the run ends" "${RUN_OUT}")"
+
+# set serveroutput off, in any form SQLcl 26.3.2 accepts (serverout to serveroutput), hides the
+# [STEP] lines. The reader warns in every script of a tree, the root included. SQLcl rejects
+# servero, so that line gets no warning; its SP2-0158 fails the run.
+cat >"${TREE_ROOT}/tree/serverout-root.sql" <<'SQL'
+set serverout off
+@¬step. tree/serverout-leaf.sql
+SQL
+cat >"${TREE_ROOT}/tree/serverout-leaf.sql" <<'SQL'
+SET FEEDBACK ON SERVEROUTPUT OFF
+set serveroutp off
+set servero off
+-- set serveroutput off
+set serveroutput on
+SQL
+run_tree 0 tree/serverout-root.sql
+expect_out "[WARN] tree/serverout-root.sql:1: 'set serveroutput off' hides the [STEP] lines"
+expect_out "[WARN] tree/serverout-leaf.sql:1: 'set serveroutput off' hides the [STEP] lines"
+expect_out "[WARN] tree/serverout-leaf.sql:2: 'set serveroutput off' hides the [STEP] lines"
+expect_eq 'serveroutput warnings' 3 "$(grep -c "'set serveroutput off'" "${RUN_OUT}")"
+
+# A step call with no space after @¬step. would be read by SQLcl as one file name: exit 6.
+cat >"${TREE_ROOT}/tree/no-space.sql" <<'SQL'
+@¬step.tree/leaf.sql
+SQL
+run_tree 6 tree/no-space.sql
+expect_out 'tree/no-space.sql:1: step call needs a space after @¬step.'
+expect_not_called
+
+# Comments. SQLcl 26.3.2 does not substitute in lines starting with --, in /* */ comments at the
+# start of a command, in rem and remark lines, or in -- and /* */ comments inside a SQL or PL/SQL
+# statement. It does substitute in the rest of a SQLcl command line, comments included. accept
+# defines its name. A step call inside a comment is not a step call.
+cat >"${TREE_ROOT}/tree/comments-root.sql" <<'SQL'
+/*
+@¬step. tree/leaf.sql
+   ¬in_block_comment. */
+rem ¬in_rem.
+REMARK ¬in_remark.
+select 1 -- ¬in_sql_line_comment.
+  /* ¬in_sql_block_comment. */ from dual;
+begin
+  null; -- ¬in_plsql_comment.
+end;
+/
+accept answer default 'yes'
+select '¬answer.' from dual;
+SQL
+run_tree 0 tree/comments-root.sql
+expect_out 'RUN_MODE=leaf'
+expect_absent 'undefined' "${RUN_OUT}"
+cat >"${TREE_ROOT}/tree/command-comment.sql" <<'SQL'
+prompt done -- ¬in_command_comment.
+SQL
+run_tree 6 tree/command-comment.sql
+expect_out 'tree/command-comment.sql:1: undefined substitution variable ¬in_command_comment.'
+expect_not_called
+
+# Positional parameters are meant only for the step script: exit 6.
+cat >"${TREE_ROOT}/tree/positional.sql" <<'SQL'
+select '¬1' from dual;
+SQL
+run_tree 6 tree/positional.sql
+expect_out '[ERROR] tree/positional.sql:1: positional parameter ¬1 is meant only for the step script'
+expect_not_called
+
+# A script that defines a name the runner reserves (step, run_mode, _sr_*) breaks the run: exit 6.
+cat >"${TREE_ROOT}/tree/reserved-root.sql" <<'SQL'
+@¬step. tree/reserved-leaf.sql
+SQL
+cat >"${TREE_ROOT}/tree/reserved-leaf.sql" <<'SQL'
+define step = other.sql
+column x new_value _sr_echo
+accept run_mode
+SQL
+run_tree 6 tree/reserved-root.sql
+expect_out '[ERROR] tree/reserved-leaf.sql:1: defines step, a name the runner reserves'
+expect_out '[ERROR] tree/reserved-leaf.sql:2: defines _sr_echo, a name the runner reserves'
+expect_out '[ERROR] tree/reserved-leaf.sql:3: defines run_mode, a name the runner reserves'
+expect_not_called
+
+# With --log-level debug, echo is on when the runner's SQL files start. Each turns it off on its
+# first line, so the log shows none of their comments or PL/SQL.
+for RUNNER_FILE in step.sql run_begin.sql run_end.sql; do
+  expect_eq "first line of ${RUNNER_FILE}" 'set echo off' "$(head -n 1 "${PROJECT_ROOT}/bin/sql-runner/${RUNNER_FILE}")"
+done
+expect_eq 'step.sql turns echo off right after the child' 'set echo off' \
+  "$(grep -A1 -x '@¬1.' "${PROJECT_ROOT}/bin/sql-runner/step.sql" | tail -n 1)"
 
 # The installer copies the runner's SQL files and creates an empty config/defines/.
 INSTALL_TARGET="${WORK_DIR}/install-target"
@@ -499,5 +703,28 @@ for RUNNER_FILE in step.sql run_begin.sql run_end.sql read_tree.py; do
 done
 [[ -d "${INSTALL_TARGET}/config/defines" ]]
 [[ -z "$(ls -A "${INSTALL_TARGET}/config/defines")" ]]
+
+# A file removed upstream does not linger in the target's bin/sql-runner/.
+touch "${INSTALL_TARGET}/bin/sql-runner/removed-upstream.sql"
+"${PROJECT_ROOT}/skills/sql-runner/scripts/install-sql-runner.sh" --target "${INSTALL_TARGET}" --source local >/dev/null
+if [[ -e "${INSTALL_TARGET}/bin/sql-runner/removed-upstream.sql" ]]; then
+  echo "[FAIL] installer left a file removed upstream in bin/sql-runner/" >&2
+  exit 1
+fi
+[[ -f "${INSTALL_TARGET}/bin/sql-runner/step.sql" ]]
+
+# Run from a consumer's own copy of the skill, auto mode finds the target itself as the source. It
+# must not copy onto itself, or delete its own runner files: exit 2.
+mkdir -p "${INSTALL_TARGET}/skills"
+cp -R "${PROJECT_ROOT}/skills/sql-runner" "${INSTALL_TARGET}/skills/sql-runner"
+set +e
+"${INSTALL_TARGET}/skills/sql-runner/scripts/install-sql-runner.sh" --target "${INSTALL_TARGET}" >"${RUN_OUT}" 2>&1
+SELF_INSTALL_EXIT=$?
+set -e
+expect_eq 'installer onto its own source' 2 "${SELF_INSTALL_EXIT}"
+expect_out 'use --source git'
+for RUNNER_FILE in step.sql run_begin.sql run_end.sql read_tree.py; do
+  [[ -f "${INSTALL_TARGET}/bin/sql-runner/${RUNNER_FILE}" ]]
+done
 
 echo "[INFO] Offline tests passed"

@@ -23,16 +23,16 @@
 
 Session altered.
 
-[STEP] BEGIN tree/00_root.sql 2026-12-15T12:00:01.000Z depth=1
+[STEP] BEGIN tree/00_root.sql 2026-12-15T12:00:01.000Z depth=1 run=20261215_120000_tree_failure_203
 
-[STEP] BEGIN tree/10_a.sql 2026-12-15T12:00:01.500Z depth=2
+[STEP] BEGIN tree/10_a.sql 2026-12-15T12:00:01.500Z depth=2 run=20261215_120000_tree_failure_203
 
 1 row selected. 
 
 Elapsed: 00:00:00.045
-[STEP] END tree/10_a.sql 2026-12-15T12:00:02.125Z depth=2 elapsed=0.625s new_invalid=skipped
+[STEP] END tree/10_a.sql 2026-12-15T12:00:02.125Z depth=2 elapsed=0.625s new_invalid=skipped run=20261215_120000_tree_failure_203
 
-[STEP] BEGIN tree/20_b.sql 2026-12-15T12:00:02.600Z depth=2
+[STEP] BEGIN tree/20_b.sql 2026-12-15T12:00:02.600Z depth=2 run=20261215_120000_tree_failure_203
 
 select * from missing_table
               *
