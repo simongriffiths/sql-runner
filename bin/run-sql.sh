@@ -17,6 +17,10 @@ usage() {
   cat >&2 <<'EOF'
 Usage: bin/run-sql.sh --env <name> --script <file.sql> [--log-level normal|debug]
 
+The script and every script it calls with @¬step. <path> run in one SQLcl session.
+Exit codes: 0 success, 1 failure during the run, 2 bad arguments or configuration,
+6 undefined substitution variable or a script tree that cannot be read.
+
 Connection names are loaded from config/connections.conf by default.
 Override with SQL_RUNNER_CONFIG=/path/to/connections.conf.
 EOF
@@ -158,11 +162,70 @@ if [[ ! -f "${SCRIPT_PATH}" ]]; then
   exit 2
 fi
 
-if ! command -v "${SQLCL_BIN}" >/dev/null 2>&1; then
+if ! SQLCL_CMD="$(command -v "${SQLCL_BIN}" 2>/dev/null)"; then
   echo "[ERROR] SQLcl binary not found on PATH: ${SQLCL_BIN}" >&2
-  exit 127
+  exit 2
 fi
 
+RUNNER_SQL_DIR="${PROJECT_ROOT}/bin/sql-runner"
+for RUNNER_FILE in step.sql run_begin.sql run_end.sql read_tree.py; do
+  if [[ ! -f "${RUNNER_SQL_DIR}/${RUNNER_FILE}" ]]; then
+    echo "[ERROR] Runner file missing: bin/sql-runner/${RUNNER_FILE}. Reinstall sql-runner." >&2
+    exit 2
+  fi
+done
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[ERROR] python3 not found on PATH; the runner needs it to read the script tree" >&2
+  exit 2
+fi
+
+# Paths in the session and in step calls are relative to the project root, which is SQLcl's working
+# directory. A script outside the project keeps its absolute path.
+project_relative() {
+  case "$1" in
+    "${PROJECT_ROOT}/"*) printf '%s\n' "${1#"${PROJECT_ROOT}/"}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+SCRIPT_REL="$(project_relative "${SCRIPT_PATH}")"
+DEFINES_REL="config/defines/${ENV_NAME}.sql"
+DEFINES_FILE="${PROJECT_ROOT}/${DEFINES_REL}"
+if [[ -f "${DEFINES_FILE}" ]]; then
+  DEFINES_NOTE=""
+else
+  DEFINES_NOTE="[INFO] ${DEFINES_REL} not found; no configuration defines loaded"
+fi
+
+# Read the script tree before connecting (spec Sections 6.5 and 9.1). Exit 6 if it cannot be run.
+set +e
+TREE_OUTPUT="$(
+  python3 -I "${RUNNER_SQL_DIR}/read_tree.py" \
+    --root "${PROJECT_ROOT}" \
+    --script "${SCRIPT_PATH}" \
+    --defines "${DEFINES_FILE}" \
+    --defined "step,run_mode,_sr_echo"
+)"
+TREE_EXIT=$?
+set -e
+
+RUN_MODE="$(printf '%s\n' "${TREE_OUTPUT}" | sed -n 's/^RUN_MODE=//p')"
+TREE_SCRIPTS="$(printf '%s\n' "${TREE_OUTPUT}" | sed -n 's/^TREE_SCRIPTS=//p')"
+TREE_MESSAGES="$(printf '%s\n' "${TREE_OUTPUT}" | grep -E '^\[(WARN|ERROR)\] ' || true)"
+
+if [[ -n "${TREE_MESSAGES}" ]]; then
+  printf '%s\n' "${TREE_MESSAGES}" >&2
+fi
+
+if [[ "${TREE_EXIT}" -ne 0 ]]; then
+  if [[ "${TREE_EXIT}" -eq 6 ]]; then
+    echo "[ERROR] The script tree cannot be run; nothing was sent to the database" >&2
+    exit 6
+  fi
+  echo "[ERROR] Could not read the script tree (read_tree.py exit ${TREE_EXIT})" >&2
+  exit 2
+fi
 script_sha256() {
   if [[ -n "${SCRIPT_SHA256:-}" ]]; then
     printf '%s\n' "${SCRIPT_SHA256}"
@@ -221,6 +284,7 @@ SCRIPT_STEM="${SCRIPT_NAME%.sql}"
 RUN_ID="${TIMESTAMP}_${SCRIPT_STEM}_$$"
 LOG_DIR="${PROJECT_ROOT}/logs/${ENV_NAME}/runs"
 LOG_FILE="${LOG_DIR}/${RUN_ID}.log"
+LOG_REL="$(project_relative "${LOG_FILE}")"
 SCRIPT_SHA256="$(script_sha256)"
 GIT_COMMIT="$(git_commit)"
 GIT_DIRTY="$(git_dirty)"
@@ -231,17 +295,14 @@ if ! mkdir -p "${LOG_DIR}"; then
   exit 2
 fi
 
-# In debug mode mirror SQLcl output to the console; otherwise log only.
 if [[ "${LOG_LEVEL}" = "debug" ]]; then
-  ECHO_SETTING="set echo on"
-  TEE_ARGS=("-a" "${LOG_FILE}")
+  ECHO_VALUE="on"
 else
-  ECHO_SETTING="set echo off"
-  TEE_ARGS=("-a" "${LOG_FILE}")
+  ECHO_VALUE="off"
 fi
 
 # Write a stable log header before invoking SQLcl.
-cat >"${LOG_FILE}" <<EOF
+cat >"${LOG_FILE}" <<EOF2
 [INFO] START
 
 [INFO] RUN_ID=${RUN_ID}
@@ -250,91 +311,117 @@ cat >"${LOG_FILE}" <<EOF
 [INFO] SCRIPT=${SCRIPT_ARG}
 [INFO] SCRIPT_PATH=${SCRIPT_PATH}
 [INFO] SCRIPT_SHA256=${SCRIPT_SHA256}
+[INFO] RUN_MODE=${RUN_MODE}
+[INFO] TREE_SCRIPTS=${TREE_SCRIPTS}
 [INFO] GIT_COMMIT=${GIT_COMMIT}
 [INFO] GIT_DIRTY=${GIT_DIRTY}
 [INFO] LOG_LEVEL=${LOG_LEVEL}
 [INFO] TIMESTAMP=${TIMESTAMP}
 [INFO] LOG_FILE=${LOG_FILE}
+EOF2
+if [[ -n "${DEFINES_NOTE}" ]]; then
+  echo "${DEFINES_NOTE}" >>"${LOG_FILE}"
+fi
+if [[ -n "${TREE_MESSAGES}" ]]; then
+  printf '%s\n' "${TREE_MESSAGES}" >>"${LOG_FILE}"
+fi
+cat >>"${LOG_FILE}" <<EOF2
 
 [INTENT]
 ${INTENT_TEXT}
 [END INTENT]
 
 [ACTION]
-EOF
+EOF2
 
 echo "[INFO] START"
 echo "[INFO] RUN_ID=${RUN_ID}"
 echo "[INFO] ENV=${ENV_NAME}"
 echo "[INFO] CONNECTION=${CONNECTION}"
 echo "[INFO] SCRIPT=${SCRIPT_ARG}"
+echo "[INFO] RUN_MODE=${RUN_MODE}"
+echo "[INFO] TREE_SCRIPTS=${TREE_SCRIPTS}"
 echo "[INFO] LOG_FILE=${LOG_FILE}"
 echo "[INFO] LOG_LEVEL=${LOG_LEVEL}"
+if [[ -n "${DEFINES_NOTE}" ]]; then
+  echo "${DEFINES_NOTE}"
+fi
 
-# Run the target script inside a controlled SQLcl session and capture all output.
+# The session goes to SQLcl as a UTF-8 file run with @, never on stdin: SQLcl 26.3 decodes stdin as
+# Latin-1, so `set define ¬` would fail (spec Section 8).
+RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sql-runner-run.XXXXXX")"
+trap 'rm -rf "${RUN_TMP}"' EXIT
+SESSION_FILE="${RUN_TMP}/session.sql"
+
+{
+  cat <<'EOF2'
+whenever oserror exit failure rollback
+whenever sqlerror exit failure rollback
+set feedback on
+set timing on
+set serveroutput on size unlimited
+set define ¬
+set verify on
+set sqlblanklines on
+EOF2
+  echo "set echo ${ECHO_VALUE}"
+  echo "alter session disable parallel dml;"
+  if [[ -z "${DEFINES_NOTE}" ]]; then
+    echo "@${DEFINES_REL}"
+  fi
+  echo "define _sr_echo = ${ECHO_VALUE}"
+  echo "define step = bin/sql-runner/step.sql"
+  echo "define run_mode = ${RUN_MODE}"
+  echo "@bin/sql-runner/run_begin.sql"
+  echo "@¬step. ${SCRIPT_REL}"
+  cat <<'EOF2'
+prompt [INFO] USER_ERRORS_CHECK
+select
+    name,
+    type,
+    line,
+    position,
+    text
+from user_errors
+order by
+    name,
+    type,
+    sequence;
+@bin/sql-runner/run_end.sql
+exit success
+EOF2
+} >"${SESSION_FILE}"
+
+# Run the session from the project root and capture all output. In debug mode mirror it to the console.
 set +e
 if [[ "${LOG_LEVEL}" = "debug" ]]; then
-  "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}"
-whenever oserror exit failure rollback
-whenever sqlerror exit failure rollback
-set feedback on
-set timing on
-set serveroutput on size unlimited
-set define off
-set sqlblanklines on
-${ECHO_SETTING}
-alter session disable parallel dml;
-@${SCRIPT_PATH}
-prompt [INFO] USER_ERRORS_CHECK
-select
-    name,
-    type,
-    line,
-    position,
-    text
-from user_errors
-order by
-    name,
-    type,
-    sequence;
-exit success
-EOF
-  SQLCL_EXIT=$?
+  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -S -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
+    tee -a "${LOG_FILE}"
 else
-  "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}" >/dev/null
-whenever oserror exit failure rollback
-whenever sqlerror exit failure rollback
-set feedback on
-set timing on
-set serveroutput on size unlimited
-set define off
-set sqlblanklines on
-${ECHO_SETTING}
-alter session disable parallel dml;
-@${SCRIPT_PATH}
-prompt [INFO] USER_ERRORS_CHECK
-select
-    name,
-    type,
-    line,
-    position,
-    text
-from user_errors
-order by
-    name,
-    type,
-    sequence;
-exit success
-EOF
-  SQLCL_EXIT=$?
+  (cd "${PROJECT_ROOT}" && "${SQLCL_CMD}" -S -name "${CONNECTION}" "@${SESSION_FILE}" </dev/null 2>&1) |
+    tee -a "${LOG_FILE}" >/dev/null
 fi
+SQLCL_EXIT=${PIPESTATUS[0]}
 set -e
 
 # Any ORA-, PLS- or SP2- line, or a connection failure, fails the run even if SQLcl exited 0. The exit
 # code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
 # number is a multiple of 256 (ORA-01536, quota exceeded) used to exit 0 and be logged as SUCCESS.
-if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq '^(ORA|PLS|SP2)-[0-9]|^Unknown connection\b' "${LOG_FILE}"; then
+FIRST_ERROR="$(grep -E '^(ORA|PLS|SP2)-[0-9]|^Unknown connection\b' "${LOG_FILE}" | head -n 1 || true)"
+if [[ "${SQLCL_EXIT}" -eq 0 && -n "${FIRST_ERROR}" ]]; then
   SQLCL_EXIT=1
+fi
+
+# A session that ends early without an error line, such as SQLcl's "Substitution cancelled" for an
+# undefined variable, never reaches run_end.sql. Only lines that start with "[RUN] " are read, so an
+# echoed command cannot match.
+if grep -q '^\[RUN\] END' "${LOG_FILE}"; then
+  HAS_RUN_END="yes"
+else
+  HAS_RUN_END="no"
+  if [[ "${SQLCL_EXIT}" -eq 0 ]]; then
+    SQLCL_EXIT=1
+  fi
 fi
 
 # Append the final execution status to the log and console summary.
@@ -344,19 +431,54 @@ else
   STATUS="FAILURE"
 fi
 
-cat >>"${LOG_FILE}" <<EOF
+cat >>"${LOG_FILE}" <<EOF2
 [OUTCOME]
 STATUS=${STATUS}
 SQLCL_EXIT=${SQLCL_EXIT}
 
 [INFO] SQLCL_EXIT=${SQLCL_EXIT}
 [INFO] END
-EOF
+EOF2
+
+# The failed step is the latest [STEP] BEGIN with no matching END (spec Section 9.2).
+failed_step() {
+  awk '
+    /^\[STEP\] BEGIN / {
+      path = $0
+      sub(/^\[STEP\] BEGIN /, "", path)
+      sub(/ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[^ ]* depth=[0-9]+.*$/, "", path)
+      open_steps[++depth] = path
+      next
+    }
+    /^\[STEP\] END / {
+      if (depth > 0) {
+        depth--
+      }
+    }
+    END {
+      if (depth > 0) {
+        print open_steps[depth]
+      }
+    }
+  ' "$1"
+}
 
 if [[ "${STATUS}" = "SUCCESS" ]]; then
   echo "[INFO] SUCCESS"
 else
   echo "[ERROR] FAILURE"
+  if [[ "${RUN_MODE}" = "tree" ]]; then
+    FAILED_STEP="$(failed_step "${LOG_FILE}")"
+    echo "[ERROR] failed step: ${FAILED_STEP:-none}"
+  fi
+  if [[ -n "${FIRST_ERROR}" ]]; then
+    echo "[ERROR] first error: ${FIRST_ERROR}"
+  elif [[ "${HAS_RUN_END}" = "no" ]]; then
+    echo "[ERROR] first error: no [RUN] END line"
+  else
+    echo "[ERROR] first error: SQLcl exited ${SQLCL_EXIT}"
+  fi
+  echo "[ERROR] log: ${LOG_REL}"
 fi
 echo "[INFO] SQLCL_EXIT=${SQLCL_EXIT}"
 
@@ -409,4 +531,7 @@ else
   echo "[WARN] sqlite3 unavailable; database run history was not indexed" >&2
 fi
 
-exit "${SQLCL_EXIT}"
+if [[ "${STATUS}" = "SUCCESS" ]]; then
+  exit 0
+fi
+exit 1

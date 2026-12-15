@@ -53,10 +53,19 @@ TARGET_DIR="$(cd "${TARGET_DIR}" && pwd)"
 copy_from_root() {
   local source_root="$1"
 
-  mkdir -p "${TARGET_DIR}/bin" "${TARGET_DIR}/config" "${TARGET_DIR}/examples" "${TARGET_DIR}/docs"
+  mkdir -p "${TARGET_DIR}/bin/sql-runner" "${TARGET_DIR}/config" "${TARGET_DIR}/examples" "${TARGET_DIR}/docs"
 
   cp "${source_root}/bin/"*.sh "${TARGET_DIR}/bin/"
   chmod +x "${TARGET_DIR}/bin/"*.sh
+
+  # The runner's own SQL files and the tree reader: step.sql, run_begin.sql, run_end.sql, read_tree.py.
+  cp "${source_root}/bin/sql-runner/"* "${TARGET_DIR}/bin/sql-runner/"
+
+  # Each environment's substitution variables go in config/defines/<env>.sql. Create the folder only.
+  if [[ ! -d "${TARGET_DIR}/config/defines" ]]; then
+    mkdir -p "${TARGET_DIR}/config/defines"
+    echo "[INFO] Created config/defines/; add <env>.sql files of define commands as needed"
+  fi
 
   cp "${source_root}/config/connections.conf.example" "${TARGET_DIR}/config/connections.conf.example"
   cp "${source_root}/examples/verify-connection.sql" "${TARGET_DIR}/examples/verify-connection.sql"

@@ -9,6 +9,7 @@ The log files are the source of truth. The SQLite database is only a rebuildable
 ## Requirements
 
 - Bash
+- `python3`, which reads the script tree before each run
 - Oracle SQLcl available as `sql` on `PATH`
 - `sqlite3` for searchable run history
 - `git` for commit and dirty-worktree metadata
@@ -91,21 +92,110 @@ Production execution is guarded:
 ALLOW_PROD_SQL=yes bin/run-sql.sh --env prod --script deploy/create/00_full.sql
 ```
 
-The runner configures SQLcl with:
+The runner writes the SQLcl session to a file in a temporary folder and runs it with
+`sql -S -name <connection> @<file>` from the project root, with nothing on standard input. SQLcl
+reads files run with `@` as UTF-8, but decodes standard input as Latin-1, which breaks `¬`.
+
+The session sets:
 
 - `whenever oserror exit failure rollback`
 - `whenever sqlerror exit failure rollback`
+- `set feedback on`, `set timing on`
 - `set serveroutput on size unlimited`
-- `set define off`
+- `set define ¬`
+- `set verify on`
 - `set sqlblanklines on`
+- `set echo on` with `--log-level debug`, otherwise `set echo off`
 
 Every session also runs `alter session disable parallel dml;` before the script. A script that needs parallel DML enables it itself and disables it again when it is done.
 
-After the script runs, it queries `USER_ERRORS` so compile errors are captured in the same log.
+After the script runs, the session queries `USER_ERRORS` so compile errors are captured in the same log.
 
-A run whose log has a line starting `ORA-`, `PLS-` or `SP2-`, or `Unknown connection`, is recorded as
-FAILURE even if SQLcl exits 0. The runner never exits with `sql.sqlcode`: an exit code keeps only its low
-8 bits, so an error number divisible by 256 (ORA-01536) would exit 0.
+### Substitution variables
+
+`¬` is the substitution character, in place of `&`, which appears too often in JSON, URLs and data.
+A script refers to a value as `¬name.`. The full stop ends the name, so a value followed by a dot
+needs two: `¬app_schema..items`. With `set verify on`, SQLcl prints each substituted line before and
+after substitution, and that goes into the log, so never define a password, key or token.
+
+Each environment's values go in `config/defines/<env>.sql`, which holds only `define` commands and
+is tracked in git:
+
+```sql
+define app_schema = ROAD_TRACKER
+define ords_alias = road-tracker
+```
+
+The session runs this file before the script. If it does not exist, the runner says so in an
+`[INFO]` line and carries on. A variable also counts as defined if a script in the tree sets it
+with `define name = ...` or `column ... new_value name`.
+
+### Tree runs
+
+A root or phase script calls each child as a step:
+
+```sql
+@¬step. deploy/create/10_tables/items.sql
+```
+
+Step paths are relative to the project root and written out in full. The whole tree runs in one
+SQLcl session, which saves a new connection for every script. `examples/tree/00_root.sql` is a
+small example.
+
+Each step prints two lines into the log, with UTC times from the database:
+
+```text
+[STEP] BEGIN deploy/create/10_tables/items.sql 2026-12-14T23:10:02.114Z depth=2
+[STEP] END deploy/create/10_tables/items.sql 2026-12-14T23:10:03.402Z depth=2 elapsed=1.288s new_invalid=skipped
+```
+
+A phase step's elapsed time includes its children. `new_invalid` stays `skipped` until the compile
+check is built. A script run on its own is a leaf run: it is the only step. The log's `[INFO]` lines
+record `RUN_MODE=tree` or `RUN_MODE=leaf`, and `TREE_SCRIPTS`, the number of scripts read.
+
+All steps share the session, so a leaf should leave no state behind: no `connect`, no
+`alter session set current_schema`, and no change to `set define`, `whenever` or
+`set serveroutput`. The runner warns about a leaf in a tree run that contains these. After each
+child, the step script sets `set define ¬` and both `whenever` lines again.
+
+Before connecting, the runner reads the tree from the given script. A child called with `@`, `@@`
+or `start` instead of `@¬step.` is read too, and gets a warning, because it runs untimed. The run
+stops with exit code 6, before connecting, for:
+
+- a step path built from a substitution variable
+- a step script that does not exist
+- a loop of calls
+- a substitution variable that is used but not defined
+
+A script called more than once is read once.
+
+### Outcome and exit codes
+
+A run is FAILURE if SQLcl exits non-zero, if the log has a line that starts with `ORA-`, `PLS-` or
+`SP2-`, or `Unknown connection`, or if the log has no `[RUN] END` line. The last one catches a
+session that ended early without an error, such as SQLcl's `Substitution cancelled`. The runner
+never exits with `sql.sqlcode`: an exit code keeps only its low 8 bits, so an error number
+divisible by 256 (ORA-01536) would exit 0.
+
+On FAILURE the console shows:
+
+```text
+[ERROR] FAILURE
+[ERROR] failed step: deploy/create/70_package_bodies/item_api.sql
+[ERROR] first error: ORA-00942: table or view does not exist
+[ERROR] log: logs/dev/runs/20261214_231002_00_full_4242.log
+```
+
+`failed step` is the latest step that began and did not end. It is left out of a leaf run.
+
+| Code | Meaning |
+|---|---|
+| 0 | SUCCESS |
+| 1 | FAILURE during the run |
+| 2 | Bad arguments or configuration |
+| 6 | Undefined substitution variable, or a script tree that cannot be read |
+
+Codes 2 and 6 mean the runner did not connect.
 
 ## Script Intent
 
@@ -136,9 +226,9 @@ logs/<env>/runs/<run_id>.log
 
 The log contains:
 
-- `[INFO]`: run id, environment, connection, script path, script hash, git commit, dirty-worktree flag, timestamp
+- `[INFO]`: run id, environment, connection, script path, script hash, run mode, number of scripts in the tree, git commit, dirty-worktree flag, timestamp
 - `[INTENT]`: extracted intent block
-- `[ACTION]`: SQLcl output
+- `[ACTION]`: SQLcl output, including the `[STEP]` lines and a final `[RUN] END` line
 - `[OUTCOME]`: success/failure and SQLcl exit code
 
 Do not commit `logs/`.
