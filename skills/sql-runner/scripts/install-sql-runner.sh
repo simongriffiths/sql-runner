@@ -57,6 +57,8 @@ copy_from_root() {
 
   cp "${source_root}/bin/"*.sh "${TARGET_DIR}/bin/"
   chmod +x "${TARGET_DIR}/bin/"*.sh
+  mkdir -p "${TARGET_DIR}/bin/sql"
+  cp "${source_root}/bin/sql/"*.sql "${TARGET_DIR}/bin/sql/"
 
   cp "${source_root}/config/connections.conf.example" "${TARGET_DIR}/config/connections.conf.example"
   cp "${source_root}/examples/verify-connection.sql" "${TARGET_DIR}/examples/verify-connection.sql"

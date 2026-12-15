@@ -177,23 +177,6 @@ script_sha256() {
   fi
 }
 
-extract_intent() {
-  awk '
-    /^[[:space:]]*--[[:space:]]*INTENT:[[:space:]]*$/ {
-      inside = 1
-      next
-    }
-    /^[[:space:]]*--[[:space:]]*END[[:space:]]+INTENT[[:space:]]*$/ {
-      exit
-    }
-    inside {
-      line = $0
-      sub(/^[[:space:]]*--[[:space:]]?/, "", line)
-      print line
-    }
-  ' "${SCRIPT_PATH}"
-}
-
 git_commit() {
   if git -C "${PROJECT_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git -C "${PROJECT_ROOT}" rev-parse --short HEAD 2>/dev/null || printf 'unknown\n'
@@ -224,20 +207,10 @@ LOG_FILE="${LOG_DIR}/${RUN_ID}.log"
 SCRIPT_SHA256="$(script_sha256)"
 GIT_COMMIT="$(git_commit)"
 GIT_DIRTY="$(git_dirty)"
-INTENT_TEXT="$(extract_intent)"
 
 if ! mkdir -p "${LOG_DIR}"; then
   echo "[ERROR] Failed to create log directory: ${LOG_DIR}" >&2
   exit 2
-fi
-
-# In debug mode mirror SQLcl output to the console; otherwise log only.
-if [[ "${LOG_LEVEL}" = "debug" ]]; then
-  ECHO_SETTING="set echo on"
-  TEE_ARGS=("-a" "${LOG_FILE}")
-else
-  ECHO_SETTING="set echo off"
-  TEE_ARGS=("-a" "${LOG_FILE}")
 fi
 
 # Write a stable log header before invoking SQLcl.
@@ -256,10 +229,6 @@ cat >"${LOG_FILE}" <<EOF
 [INFO] TIMESTAMP=${TIMESTAMP}
 [INFO] LOG_FILE=${LOG_FILE}
 
-[INTENT]
-${INTENT_TEXT}
-[END INTENT]
-
 [ACTION]
 EOF
 
@@ -271,67 +240,34 @@ echo "[INFO] SCRIPT=${SCRIPT_ARG}"
 echo "[INFO] LOG_FILE=${LOG_FILE}"
 echo "[INFO] LOG_LEVEL=${LOG_LEVEL}"
 
-# Run the target script inside a controlled SQLcl session and capture all output.
+# Run the target script in one SQLcl session started in the project root, and capture all output.
+run_session() {
+  cd "${PROJECT_ROOT}" && "${SQLCL_BIN}" /nolog 2>&1 <<EOF
+@bin/sql/session
+@bin/sql/connect ${CONNECTION}
+@${SCRIPT_PATH}
+@bin/sql/compile_schema
+@bin/sql/check_invalid
+exit success
+EOF
+}
+
+# In debug mode mirror SQLcl output to the console; otherwise log only.
 set +e
 if [[ "${LOG_LEVEL}" = "debug" ]]; then
-  "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}"
-whenever oserror exit failure rollback
-whenever sqlerror exit failure rollback
-set feedback on
-set timing on
-set serveroutput on size unlimited
-set define off
-set sqlblanklines on
-${ECHO_SETTING}
-@${SCRIPT_PATH}
-prompt [INFO] USER_ERRORS_CHECK
-select
-    name,
-    type,
-    line,
-    position,
-    text
-from user_errors
-order by
-    name,
-    type,
-    sequence;
-exit success
-EOF
-  SQLCL_EXIT=$?
+  run_session | tee -a "${LOG_FILE}"
 else
-  "${SQLCL_BIN}" -name "${CONNECTION}" 2>&1 <<EOF | tee "${TEE_ARGS[@]}" >/dev/null
-whenever oserror exit failure rollback
-whenever sqlerror exit failure rollback
-set feedback on
-set timing on
-set serveroutput on size unlimited
-set define off
-set sqlblanklines on
-${ECHO_SETTING}
-@${SCRIPT_PATH}
-prompt [INFO] USER_ERRORS_CHECK
-select
-    name,
-    type,
-    line,
-    position,
-    text
-from user_errors
-order by
-    name,
-    type,
-    sequence;
-exit success
-EOF
-  SQLCL_EXIT=$?
+  run_session | tee -a "${LOG_FILE}" >/dev/null
 fi
+SQLCL_EXIT=${PIPESTATUS[0]}
 set -e
 
-# Any ORA-, PLS- or SP2- line, or a connection failure, fails the run even if SQLcl exited 0. The exit
-# code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
+# Any ORA-, PLS- or SP2- line, SQL Error line, Unknown Command or connection failure fails the run even
+# if SQLcl exited 0. SQLcl carries on after Unknown Command without acting on whenever sqlerror. The
+# exit code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
 # number is a multiple of 256 (ORA-01536, quota exceeded) used to exit 0 and be logged as SUCCESS.
-if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq '^(ORA|PLS|SP2)-[0-9]|^Unknown connection\b' "${LOG_FILE}"; then
+FAILURE_PATTERN='^(SQL Error: )?(ORA|PLS|SP2)-[0-9]|^Unknown connection\b|^Unknown Command'
+if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq "${FAILURE_PATTERN}" "${LOG_FILE}"; then
   SQLCL_EXIT=1
 fi
 
@@ -355,13 +291,21 @@ if [[ "${STATUS}" = "SUCCESS" ]]; then
   echo "[INFO] SUCCESS"
 else
   echo "[ERROR] FAILURE"
+  # The failed step is the name on the last BEGIN line that has no END line for that name.
+  FAILED_STEP="$(awk '$1 ~ /^[0-9-]+$/ && $3 == "BEGIN" { open[$4] = NR }
+    $1 ~ /^[0-9-]+$/ && $3 == "END" { delete open[$4] }
+    END { for (n in open) if (open[n] > last) { last = open[n]; step = n }; print step }' "${LOG_FILE}")"
+  FIRST_ERROR="$(grep -Em1 "${FAILURE_PATTERN}" "${LOG_FILE}" || true)"
+  [[ -z "${FAILED_STEP}" ]] || echo "[ERROR] failed step: ${FAILED_STEP}"
+  [[ -z "${FIRST_ERROR}" ]] || echo "[ERROR] first error: ${FIRST_ERROR}"
+  echo "[ERROR] log: logs/${ENV_NAME}/runs/${RUN_ID}.log"
 fi
 echo "[INFO] SQLCL_EXIT=${SQLCL_EXIT}"
 
 if declare -F db_history_store_run >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1; then
   if "${PROJECT_ROOT}/bin/db-history-init.sh" --schema-only >/dev/null 2>&1; then
     LOG_SHA256="$(db_history_hash_file "${LOG_FILE}")"
-    KEY_ERRORS="$(grep -E '(^ORA-[0-9]+|^PLS-[0-9]+|^SP2-|^Unknown connection\b)' "${LOG_FILE}" 2>/dev/null | head -5 | tr '\n' ' ' || true)"
+    KEY_ERRORS="$(grep -E "${FAILURE_PATTERN}" "${LOG_FILE}" 2>/dev/null | head -5 | tr '\n' ' ' || true)"
     ACTION_EXCERPT="$(
       awk '
         /^\[ACTION\]$/ { inside = 1; next }
@@ -394,7 +338,7 @@ if declare -F db_history_store_run >/dev/null 2>&1 && command -v sqlite3 >/dev/n
       "${GIT_DIRTY}" \
       "${STATUS}" \
       "${SQLCL_EXIT}" \
-      "${INTENT_TEXT}" \
+      "" \
       "${SUMMARY}" \
       "${LOG_FILE}" \
       "${LOG_SHA256}"; then

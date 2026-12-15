@@ -1,4 +1,4 @@
-.PHONY: test lint smoke-history road-secrets-test road-secrets-release
+.PHONY: test lint smoke-history db-test road-secrets-test road-secrets-release
 
 test: lint smoke-history
 
@@ -12,6 +12,10 @@ lint:
 
 smoke-history:
 	test/run-offline-tests.sh
+
+# Tests bin/sql/*.sql in the saved connection sql_runner_dev. Not part of make test.
+db-test:
+	test/run-db-tests.sh
 
 # The Command Line Tools toolchain sometimes fails a build with "plugin for module TestingMacros not
 # found", occasionally twice in a row. A later build succeeds, so try up to three times. --skip-build

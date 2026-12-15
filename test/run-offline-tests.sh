@@ -95,32 +95,42 @@ set -e
 [[ "${EXAMPLE_ALLOWED_EXIT}" = "0" ]]
 grep -q 'SQLCL_EXIT=0' /tmp/sql-runner-example-allowed.out
 
-# The session must exit with failure on a SQL error, never with sql.sqlcode.
+# The runner starts "sql /nolog" in the project root and sends exactly the session of spec 3.2. The
+# session must exit with failure on a SQL error, never with sql.sqlcode.
 STDIN_COPY="${WORK_DIR}/sqlcl-stdin.txt"
 FAKE_SQLCL_STDIN="${WORK_DIR}/fake-sqlcl-stdin.sh"
 cat >"${FAKE_SQLCL_STDIN}" <<SH
 #!/usr/bin/env bash
-cat >"${STDIN_COPY}"
+{ echo "args=\$*"; echo "cwd=\$(pwd)"; cat; } >"${STDIN_COPY}"
 exit 0
 SH
 chmod +x "${FAKE_SQLCL_STDIN}"
 SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
   SQLCL_BIN="${FAKE_SQLCL_STDIN}" \
   "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >/dev/null 2>&1
-grep -qx 'whenever sqlerror exit failure rollback' "${STDIN_COPY}"
-! grep -q 'sql.sqlcode' "${STDIN_COPY}"
+printf '%s\n' "args=/nolog" "cwd=${PROJECT_ROOT}" '@bin/sql/session' '@bin/sql/connect saved_dev' \
+  "@${PROJECT_ROOT}/examples/verify-connection.sql" '@bin/sql/compile_schema' '@bin/sql/check_invalid' \
+  'exit success' | diff - "${STDIN_COPY}"
+grep -qx 'whenever sqlerror exit failure rollback' "${PROJECT_ROOT}/bin/sql/session.sql"
+! grep -q 'sql.sqlcode' "${PROJECT_ROOT}/bin/sql/session.sql"
 
 # An error whose number is a multiple of 256 used to exit 0 and be logged as SUCCESS. Any ORA-, PLS-
 # or SP2- line in the log must fail the run even when SQLcl exits 0.
 for ERROR_LINE in \
   'ORA-01536: space quota exceeded for tablespace '"'"'DATA'"'"'' \
   'PLS-00201: identifier '"'"'X'"'"' must be declared' \
-  'SP2-0310: unable to open file "missing.sql"'; do
+  'SP2-0310: unable to open file "missing.sql"' \
+  'SQL Error: ORA-00942: table or view does not exist' \
+  'SQL Error: PLS-00103: Encountered the symbol "END"' \
+  'SQL Error: SP2-0552: Bind variable "X" not declared.' \
+  'Unknown Command' \
+  'Unknown connection nosuch'; do
   FAKE_SQLCL_ERROR="${WORK_DIR}/fake-sqlcl-error.sh"
+  printf '%s\n' "${ERROR_LINE}" >"${WORK_DIR}/error-line.txt"
   cat >"${FAKE_SQLCL_ERROR}" <<SH
 #!/usr/bin/env bash
 cat >/dev/null
-echo "${ERROR_LINE}"
+cat "${WORK_DIR}/error-line.txt"
 exit 0
 SH
   chmod +x "${FAKE_SQLCL_ERROR}"
@@ -132,7 +142,29 @@ SH
   set -e
   [[ "${ERROR_RUN_EXIT}" = "1" ]]
   grep -q '\[ERROR\] FAILURE' "${WORK_DIR}/error-run.out"
+  grep -qxF "[ERROR] first error: ${ERROR_LINE}" "${WORK_DIR}/error-run.out"
+  grep -Eqx '\[ERROR\] log: logs/dev/runs/[0-9_]+_verify-connection_[0-9]+\.log' "${WORK_DIR}/error-run.out"
+  ! grep -q 'failed step' "${WORK_DIR}/error-run.out"
 done
+
+# The failed step is the name on the last BEGIN line that has no END line for that name.
+FAKE_SQLCL_STEPS="${WORK_DIR}/fake-sqlcl-steps.sh"
+cat >"${FAKE_SQLCL_STEPS}" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' '2026-12-15 10:00:00 BEGIN outer' '2026-12-15 10:00:01 BEGIN one' \
+  '2026-12-15 10:00:02 END one' '2026-12-15 10:00:03 BEGIN two' 'ORA-00942: table or view does not exist'
+exit 1
+SH
+chmod +x "${FAKE_SQLCL_STEPS}"
+set +e
+SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
+  SQLCL_BIN="${FAKE_SQLCL_STEPS}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/steps-run.out" 2>&1
+set -e
+grep -A3 -x '\[ERROR\] FAILURE' "${WORK_DIR}/steps-run.out" | sed 's/runs\/.*/runs/' | diff - <(printf '%s\n' \
+  '[ERROR] FAILURE' '[ERROR] failed step: two' \
+  '[ERROR] first error: ORA-00942: table or view does not exist' '[ERROR] log: logs/dev/runs')
 
 # A line that only mentions an error code mid-line does not fail the run.
 FAKE_SQLCL_MENTION="${WORK_DIR}/fake-sqlcl-mention.sh"

@@ -2,7 +2,7 @@
 
 Small, auditable SQLcl runner for Oracle Database projects.
 
-`sql-runner` runs project SQL scripts through saved SQLcl connections, writes structured logs under `logs/<env>/runs`, extracts an `INTENT` block from each script, and indexes run history into SQLite when `sqlite3` is available.
+`sql-runner` runs project SQL scripts through saved SQLcl connections, writes structured logs under `logs/<env>/runs`, and indexes run history into SQLite when `sqlite3` is available.
 
 The log files are the source of truth. The SQLite database is only a rebuildable query surface.
 
@@ -91,38 +91,42 @@ Production execution is guarded:
 ALLOW_PROD_SQL=yes bin/run-sql.sh --env prod --script deploy/create/00_full.sql
 ```
 
-The runner configures SQLcl with:
-
-- `whenever oserror exit failure rollback`
-- `whenever sqlerror exit failure rollback`
-- `set serveroutput on size unlimited`
-- `set define off`
-- `set sqlblanklines on`
-
-After the script runs, it queries `USER_ERRORS` so compile errors are captured in the same log.
-
-A run whose log has a line starting `ORA-`, `PLS-` or `SP2-`, or `Unknown connection`, is recorded as
-FAILURE even if SQLcl exits 0. The runner never exits with `sql.sqlcode`: an exit code keeps only its low
-8 bits, so an error number divisible by 256 (ORA-01536) would exit 0.
-
-## Script Intent
-
-Put an intent block near the top of SQL scripts:
+The runner starts `sql /nolog` in the project root and sends one session:
 
 ```sql
--- INTENT:
--- Purpose: Add customer preference storage.
--- Approach: Create CUSTOMER_PREFS rather than extending CUSTOMER.
--- Reason: Preferences evolve independently.
--- Expected objects:
---   CUSTOMER_PREFS
---   CUSTOMER_PREFS_PK
--- Risk: Low
--- Prior history checked: None found.
--- END INTENT
+@bin/sql/session
+@bin/sql/connect <saved connection>
+@<script>
+@bin/sql/compile_schema
+@bin/sql/check_invalid
+exit success
 ```
 
-The block is copied into the run log and SQLite history record.
+An object left invalid fails the run, and every later run in that schema until it is fixed.
+
+A run is FAILURE if SQLcl exits non-zero, or the log has a line starting `ORA-`, `PLS-`, `SP2-`,
+`SQL Error: ORA-`, `SQL Error: PLS-`, `SQL Error: SP2-`, `Unknown connection` or `Unknown Command`.
+The runner never exits with `sql.sqlcode`: an exit code keeps only its low 8 bits, so an error number
+divisible by 256 (ORA-01536) would exit 0. On failure the console shows the failed step (the last
+`BEGIN` with no `END`), the first error line and the log path.
+
+## SQL files in `bin/sql/`
+
+Each file runs on its own (`sql -name <saved connection> @bin/sql/<file> <args>`) and can be included
+from any script with `@bin/sql/<file>`.
+
+| File | What it does |
+|---|---|
+| `session` | `whenever` settings, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on` |
+| `connect <saved connection>` | Connects, disables parallel DML, prints `[INFO] CONNECTED <user>@<database>` |
+| `log BEGIN\|END <name>` | Prints `<date time> BEGIN <name>`; no database call |
+| `compile_schema` | Recompiles invalid objects, if there are any |
+| `check_invalid` | Lists invalid objects with their errors and raises ORA-20990 |
+| `check_object <TYPE> <NAME>` | Raises ORA-20991 if the object is missing or invalid; quote `"PACKAGE BODY"` |
+| `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user or database |
+| `check_empty` | Raises ORA-20993 if the schema holds any object |
+
+`make db-test` tests these files in the saved connection `sql_runner_dev`.
 
 ## Logs
 
@@ -135,7 +139,6 @@ logs/<env>/runs/<run_id>.log
 The log contains:
 
 - `[INFO]`: run id, environment, connection, script path, script hash, git commit, dirty-worktree flag, timestamp
-- `[INTENT]`: extracted intent block
 - `[ACTION]`: SQLcl output
 - `[OUTCOME]`: success/failure and SQLcl exit code
 
@@ -168,7 +171,7 @@ Search by description using FTS5 when available:
 bin/db-history-similar.sh "package compile failure"
 ```
 
-Search by script, path, intent, or summary:
+Search by script, path, intent, or summary (intent is empty for new runs):
 
 ```bash
 bin/db-history-script.sh package_name [limit]
