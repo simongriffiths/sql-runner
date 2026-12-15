@@ -80,7 +80,11 @@ design.
    (adbdemo) took about 20 seconds, and a select after that returned with no noticeable delay.
    In ai-live-hub's build to that database, starting SQLcl and connecting took about a third of the
    time: about 9 seconds for each of 74 scripts in three demo parts that took 33 minutes in all. A
-   full build makes more than 400 such connections.
+   full deployment made about 850: 539 runner calls for the build, 200 or more in
+   `set-credentials.sh`, one for each credential in each schema, and 126 in `setup-schemas.sh`, which
+   checks that each saved connection opens. At 20 seconds each that is about 4.7 hours of
+   connecting. At 1.5 seconds, measured the same day on a new ADB in uk-cardiff-1, it is about 20
+   minutes.
    Measurements that day showed where a connection's time goes. Starting SQLcl without connecting
    took 0.8 seconds, and a TLS handshake 0.66 seconds. A packet capture of one connect and exit
    showed 57 round trips over 19.5 seconds, nearly all of it spent waiting on the database. About
