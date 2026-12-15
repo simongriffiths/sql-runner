@@ -99,7 +99,10 @@ design.
 8. **`&` cannot be the substitution character.** JSON, URLs and data strings contain `&`, which is
    why the runner sets `set define off` today. Section 7.3 covers the replacement character.
 9. **An undefined substitution variable makes SQLcl prompt for a value.** The runner feeds SQLcl
-   from a heredoc, so a prompt would read the next line of the session as the value.
+   from a heredoc, so a prompt would read the next line of the session as the value. When the
+   session comes from a file and stdin is empty, SQLcl 26.3 prints `Substitution cancelled`, ends
+   the session and exits 0, with no `ORA-` line. Only the missing `[RUN] END` line (Section 12.1)
+   would show the failure.
 10. **SQLcl continues a command onto the next line when the line ends in a hyphen.** A `prompt` line
     that ends in `-` swallows the line after it.
 
@@ -273,8 +276,13 @@ fails any `define` whose name contains `password`, `secret`, `key` or `token`.
 
 ## 8. The session
 
-For every run, the runner starts SQLcl with the project root as its working directory and sends
-this session:
+For every run, the runner writes this session to `session.sql` in the run's temporary folder, in
+UTF-8, and starts SQLcl as `sql -S -name <connection> @<temporary folder>/session.sql </dev/null`,
+with the project root as its working directory. The session is not sent on stdin: SQLcl 26.3
+decodes stdin as Latin-1, so `set define ¬` arrives as `set define Â¬` and fails, while files run
+with `@` are read as UTF-8 (Section 17.1, question 1).
+
+The session:
 
 ```sql
 whenever oserror exit failure rollback
@@ -614,8 +622,11 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
 
 ### 17.1 Open questions
 
-1. **Substitution character.** Does SQLcl 26.3 accept `¬` under `set define`, and read it from
-   UTF-8 files? If not, choose another character that appears in no consumer's SQL (Section 7.3).
+1. **Substitution character.** Answered on 15 December 2026, offline with SQLcl 26.3.2 under
+   `/nolog`. SQLcl accepts `¬` under `set define` and reads it correctly from UTF-8 files run with
+   `@`, including `¬name..` before a dot, the positional `¬1.` and a nested `@¬step. <path>`. It
+   fails on stdin, which SQLcl decodes as Latin-1 whatever `LANG`, `LC_ALL`, `file.encoding` or
+   `stdin.encoding` is set to. So the runner writes the session to a file (Section 8).
 2. **Cost of `compile_schema`.** How long does `dbms_utility.compile_schema(user, false)` take on
    ai-live-hub's largest demo schema when nothing is invalid? If it takes more than 1 second, the
    tree-run check could read headers after all, and skip leaves marked `Changes objects: no`.
