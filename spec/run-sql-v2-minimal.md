@@ -1,6 +1,6 @@
 # run-sql v2: minimal specification
 
-**Version:** 0.2 (draft)
+**Version:** 0.3 (draft)
 **Date:** 2026-12-15
 **Status:** Draft for review. Not built. If approved, it replaces `run-sql-v2-spec-v1.md`.
 
@@ -107,15 +107,37 @@ These need no runner code.
 
 ### 4.1 Drivers
 
-A driver lists `@` calls in order. The caller runs the driver with one runner call, so the whole
-tree runs in one session. That saves a new session for every script: about 3 seconds on quoratedb
-and about 20 seconds on a far database.
+A driver lists `@` calls in order, and brackets each call with `log.sql`:
 
-### 4.2 Timing
+```sql
+@bin/sql/log BEGIN deploy/create/10_tables/items.sql
+@deploy/create/10_tables/items.sql
+@bin/sql/log END deploy/create/10_tables/items.sql
 
-Each leaf, or each driver around each call, uses `@bin/sql/log BEGIN <name>` and
-`@bin/sql/log END <name>`. A failed run has a `BEGIN` with no `END` for the step that failed.
-SQLcl's `set timing on` times each statement inside a step.
+@bin/sql/log BEGIN deploy/create/70_package_bodies/item_api.sql
+@deploy/create/70_package_bodies/item_api.sql
+@bin/sql/log END deploy/create/70_package_bodies/item_api.sql
+```
+
+The caller runs the driver with one runner call, so the whole tree runs in one session. That
+saves a new session for every script: about 3 seconds on quoratedb and about 20 seconds on a far
+database. A driver may call other drivers in the same way. Paths are written from the project
+root. For a driver with many children, a script may generate these lines.
+
+### 4.2 What the log shows
+
+The session runs with `echo off`, so the log does not repeat the text of each statement, which
+for package bodies would make it very large. The `BEGIN` and `END` lines show which file produced
+the output between them, and when each file started and finished. SQLcl's `set timing on` times
+each statement inside a file.
+
+A failed run has a `BEGIN` with no `END` for the file that failed, which the runner reports as
+the failed step (Section 3.4). SQLcl's own error report also names the file and line, as
+`Error starting at line : <n> File @ <path>`, whether or not the driver logs.
+
+The call to `log.sql` must be its own line in the driver, with the file name written out. A
+wrapper script that takes the file name as `&1` and calls it does not work: the nested call
+overwrites `&1`, so the `END` line shows the wrong name.
 
 ### 4.3 Configuration
 
