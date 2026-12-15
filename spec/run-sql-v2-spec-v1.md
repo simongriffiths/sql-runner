@@ -75,7 +75,12 @@ design.
    something compiles them.
 5. **Each runner call starts a new SQLcl process.** Chained runs start a median of 5 seconds apart,
    and the SQL they run often takes under 1 second. ai-live-hub's `bin/deploy.sh` calls the runner
-   once per script so that it can report each step.
+   once per script so that it can report each step. The cost of a new session depends on where
+   the database is. On 15 December 2026, connecting from London to an ADB in us-sanjose-1
+   (adbdemo) took about 20 seconds, and a select after that returned with no noticeable delay.
+   In ai-live-hub's build to that database, starting SQLcl and connecting took about a third of the
+   time: about 9 seconds for each of 74 scripts in three demo parts that took 33 minutes in all. A
+   full build makes more than 400 such connections.
 6. **Scripts were run against the wrong database.** On 9 November the OpenAI credential script ran
    twice against QuorateDB when it was meant for RoadkitDB.
 7. **Schema names are written into scripts.** 49 tracked road-tracker files name their schemas with
@@ -362,7 +367,7 @@ statement inside a slow step.
 
 - **Leaf run:** only when the leaf is marked `Changes objects: yes`.
 - **Tree run:** after every step, whatever its label. The step script does not read headers. The
-  check is expected to cost much less than the 4 seconds a new session costs (Section 3, item 5).
+  check is expected to cost much less than the 4 to 20 seconds a new session costs (Section 3, item 5).
   Section 17.1, question 2 measures it.
 
 ### 10.2 What it does
@@ -598,7 +603,18 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
 4. **Running phase scripts outside the runner.** In plain SQLcl, `¬step.` is undefined. Should the
    runner ship a `sql/plain_session.sql` that defines it and the configuration, for use in SQLcl or
    SQL Developer?
-5. **ai-live-hub's copy.** Its `bin/run-sql.sh` differs from upstream by 51 lines. Its changes need
+5. **Scripts that run in many schemas.** Section 9.3 forbids `connect` in a tree run, so a tree
+   runs as one schema. Some scripts do the same small task in many schemas. ai-live-hub's
+   `bin/build/set-credentials.sh` creates one credential in each schema through the proxy user, and
+   starts a new SQLcl session for each one, at about 20 seconds each on a far database. Two
+   possible approaches:
+   - A multi-schema run: one SQLcl process that runs `connect -name <conn>` for each schema in a
+     list and runs the same leaf after each. This saves the process start but not the connection.
+     The runner would own the `connect`, so leaves still contain none.
+   - One privileged session that acts on every schema. This is faster, but it uses ADMIN or a
+     similar account where the build otherwise works as each schema. It also needs checking that
+     the task can be done for another schema (for example, a schema-qualified credential name).
+6. **ai-live-hub's copy.** Its `bin/run-sql.sh` differs from upstream by 51 lines. Its changes need
    reviewing before v2 replaces it.
 
 ### 17.2 Related changes, decided separately
