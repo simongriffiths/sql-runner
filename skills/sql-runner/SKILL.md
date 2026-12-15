@@ -1,6 +1,6 @@
 ---
 name: sql-runner
-description: Use when installing, updating, configuring, or operating the sql-runner framework for Oracle SQLcl execution, including safe SQL script runs, INTENT blocks, run logs, db-history queries, and production guardrails.
+description: Use when installing, updating, configuring, or operating the sql-runner framework for Oracle SQLcl execution, including safe SQL script runs, drivers and the bin/sql files, run logs, db-history queries, and production guardrails.
 ---
 
 # sql-runner
@@ -41,13 +41,13 @@ After install, ask the user to configure `config/connections.conf` unless it alr
    - `bin/db-history-similar.sh "<task description>"`
    - `bin/db-history-script.sh <object-or-script-term>`
    - `bin/db-history-failures.sh <term>`
-5. Ensure the SQL script has an `INTENT` block near the top.
+5. For more than one script, write a driver that brackets each call with `@bin/sql/log BEGIN <file>` and `@bin/sql/log END <file>`, and run the driver once.
 6. Run SQL only through the target project's `bin/run-sql.sh --env <env> --script <file.sql>`.
 7. For production, require explicit user confirmation and `ALLOW_PROD_SQL=yes`.
 8. After execution, review:
    - console status
    - log file path
-   - `USER_ERRORS` section
+   - any `[ERROR] INVALID` lines: the runner fails a run that leaves an invalid object
    - SQLite history record when available
 9. Do not repeat a previously failed approach unless the new attempt explains why it differs.
 
@@ -66,22 +66,17 @@ When a script or test needs a dev or test password, or an API key, get it with `
 
 If `road-secrets` is not installed, tell the user about `bin/install-road-secrets.sh` in the sql-runner repository. Do not install it into a project.
 
-## INTENT Block
+## Drivers and bin/sql files
 
-Use this shape:
+The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid`. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`. A driver looks like this:
 
 ```sql
--- INTENT:
--- Purpose: Add customer preference storage.
--- Approach: Create CUSTOMER_PREFS rather than extending CUSTOMER.
--- Reason: Preferences evolve independently.
--- Expected objects:
---   CUSTOMER_PREFS
---   CUSTOMER_PREFS_PK
--- Risk: Low
--- Prior history checked: None found.
--- END INTENT
+@bin/sql/log BEGIN deploy/create/10_tables/items.sql
+@deploy/create/10_tables/items.sql
+@bin/sql/log END deploy/create/10_tables/items.sql
 ```
+
+Sessions start with `serveroutput off`. A script that prints with `dbms_output` turns it on itself. See `spec/run-sql-v2-minimal.md`.
 
 ## Commands
 
