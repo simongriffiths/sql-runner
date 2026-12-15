@@ -630,6 +630,16 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
 2. **Cost of `compile_schema`.** How long does `dbms_utility.compile_schema(user, false)` take on
    ai-live-hub's largest demo schema when nothing is invalid? If it takes more than 1 second, the
    tree-run check could read headers after all, and skip leaves marked `Changes objects: no`.
+   Partly answered on 15 December 2026, on `ROAD_KIT_DEV` (quoratedb, 146 objects, none invalid),
+   not on ai-live-hub's largest schema. `compile_schema(user, false)` took 1.86 seconds on the
+   first call and 0.79 seconds on each of the next two. The invalid-object list query of
+   Section 10.3 took under 1 ms after the first call. At 0.79 seconds a step, a tree of 400 steps
+   would spend about 5 minutes compiling nothing.
+   Proposed, not yet decided: after each step, read the invalid list first, and call
+   `compile_schema` only when it holds an object that was not in the list before the step. Then
+   read the list again and fail on what is still new. Section 3, item 4 shows that an object
+   invalidated by a DDL change has `STATUS = 'INVALID'`, and a body that fails to compile is
+   invalid at once, so the first read misses nothing that the compile would catch.
 3. **Client-side timing.** Does SQLcl support `timing start <name>` and `timing stop`? If so, the
    step script could print a client-side elapsed time next to the database one. The difference
    would show network time.
@@ -654,6 +664,13 @@ Tests against a database run in a dev schema of the sql-runner repository's own 
    startup option or `login.sql` choice skip them? If so, each connection on a far database would
    drop from about 19 seconds to about 6, with or without v2. This is measured against a far
    database, where the round trip is 150 ms or more.
+   Partly answered on 15 December 2026 against quoratedb in uk-cardiff-1, where the TCP round trip
+   from the Mac is about 18 ms. A connect, one select and exit took about 3.0 seconds, against
+   0.68 seconds for SQLcl started with `/nolog`. `-noupdates` and `-nohistory` made no difference.
+   `sql -help` lists no option that skips the setup calls. The schema cannot read `v$statname`, so
+   the calls were not counted here. On a near database the setup calls cost about 1 second at most
+   (57 round trips at 18 ms), and most of the 3 seconds is client time. Whether `login.sql` or a
+   `set ddl` setting removes the calls still needs a far database and a packet capture.
 
 ### 17.2 Related changes, decided separately
 
