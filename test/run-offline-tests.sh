@@ -110,6 +110,21 @@ SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
 grep -qx 'whenever sqlerror exit failure rollback' "${STDIN_COPY}"
 ! grep -q 'sql.sqlcode' "${STDIN_COPY}"
 
+# Every session disables parallel DML before the script runs, at both log levels.
+for LOG_LEVEL_ARG in normal debug; do
+  rm -f "${STDIN_COPY}"
+  SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
+    SQLCL_BIN="${FAKE_SQLCL_STDIN}" \
+    "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql \
+    --log-level "${LOG_LEVEL_ARG}" >/dev/null 2>&1
+  PDML_LINE="$(grep -nx 'alter session disable parallel dml;' "${STDIN_COPY}" | head -n 1 | cut -d: -f1 || true)"
+  SCRIPT_LINE="$(grep -n '^@' "${STDIN_COPY}" | head -n 1 | cut -d: -f1 || true)"
+  if [[ -z "${PDML_LINE}" || -z "${SCRIPT_LINE}" || "${PDML_LINE}" -ge "${SCRIPT_LINE}" ]]; then
+    echo "[FAIL] --log-level ${LOG_LEVEL_ARG}: session must disable parallel DML before @script" >&2
+    exit 1
+  fi
+done
+
 # An error whose number is a multiple of 256 used to exit 0 and be logged as SUCCESS. Any ORA-, PLS-
 # or SP2- line in the log must fail the run even when SQLcl exits 0.
 for ERROR_LINE in \

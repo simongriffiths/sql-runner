@@ -99,6 +99,8 @@ The runner configures SQLcl with:
 - `set define off`
 - `set sqlblanklines on`
 
+Every session also runs `alter session disable parallel dml;` before the script. A script that needs parallel DML enables it itself and disables it again when it is done.
+
 After the script runs, it queries `USER_ERRORS` so compile errors are captured in the same log.
 
 A run whose log has a line starting `ORA-`, `PLS-` or `SP2-`, or `Unknown connection`, is recorded as

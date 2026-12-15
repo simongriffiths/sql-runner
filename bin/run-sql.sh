@@ -283,6 +283,7 @@ set serveroutput on size unlimited
 set define off
 set sqlblanklines on
 ${ECHO_SETTING}
+alter session disable parallel dml;
 @${SCRIPT_PATH}
 prompt [INFO] USER_ERRORS_CHECK
 select
@@ -309,6 +310,7 @@ set serveroutput on size unlimited
 set define off
 set sqlblanklines on
 ${ECHO_SETTING}
+alter session disable parallel dml;
 @${SCRIPT_PATH}
 prompt [INFO] USER_ERRORS_CHECK
 select
