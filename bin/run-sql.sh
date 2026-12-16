@@ -5,7 +5,8 @@ set -euo pipefail
 SQLCL_BIN="${SQLCL_BIN:-sql}"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DB_HISTORY_COMMON="${PROJECT_ROOT}/bin/db-history-common.sh"
-SQL_RUNNER_CONFIG="${SQL_RUNNER_CONFIG:-${PROJECT_ROOT}/config/connections.conf}"
+# Exported so bin/sql/guard.sh reads the same map inside the session.
+export SQL_RUNNER_CONFIG="${SQL_RUNNER_CONFIG:-${PROJECT_ROOT}/config/connections.conf}"
 
 if [[ -f "${DB_HISTORY_COMMON}" ]]; then
   # shellcheck source=bin/db-history-common.sh
@@ -80,6 +81,9 @@ load_connection() {
       value = substr($0, index($0, "=") + 1)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      if (key == "protected" || key == "expect_db") {
+        next
+      }
       if (key == env_name) {
         print value
         found = 1
@@ -113,11 +117,6 @@ fi
 
 if [[ -z "${CONNECTION}" ]]; then
   echo "[ERROR] Empty SQLcl connection for environment: ${ENV_NAME}" >&2
-  exit 2
-fi
-
-if [[ "${ENV_NAME}" = "prod" && "${ALLOW_PROD_SQL:-}" != "yes" ]]; then
-  echo "[ERROR] Production SQL execution requires ALLOW_PROD_SQL=yes" >&2
   exit 2
 fi
 
@@ -201,15 +200,29 @@ git_dirty() {
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 SCRIPT_NAME="$(basename "${SCRIPT_PATH}")"
 SCRIPT_STEM="${SCRIPT_NAME%.sql}"
+# Only letters, digits and _ in the run id, so connect.sql can use it unquoted in a file path.
+SCRIPT_STEM="${SCRIPT_STEM//[^A-Za-z0-9_]/_}"
 RUN_ID="${TIMESTAMP}_${SCRIPT_STEM}_$$"
+# bin/sql/guard.sh names its file in tmp/ after the run id, so two runs at once use different files.
+export SQL_RUNNER_RUN_ID="${RUN_ID}"
 LOG_DIR="${PROJECT_ROOT}/logs/${ENV_NAME}/runs"
 LOG_FILE="${LOG_DIR}/${RUN_ID}.log"
 SCRIPT_SHA256="$(script_sha256)"
 GIT_COMMIT="$(git_commit)"
 GIT_DIRTY="$(git_dirty)"
 
-if ! mkdir -p "${LOG_DIR}"; then
-  echo "[ERROR] Failed to create log directory: ${LOG_DIR}" >&2
+if ! mkdir -p "${LOG_DIR}" "${PROJECT_ROOT}/tmp"; then
+  echo "[ERROR] Failed to create log directory: ${LOG_DIR} or tmp/" >&2
+  exit 2
+fi
+
+# Check the connection with bin/sql/guard.sh before starting SQLcl, so the runner and every connect
+# inside the session apply the same rule (spec Section 3.6.1).
+GUARD_FILE="${PROJECT_ROOT}/tmp/guard_${RUN_ID}.sql"
+(cd "${PROJECT_ROOT}" && bin/sql/guard.sh "${CONNECTION}" >/dev/null)
+if grep -q '^prompt \[ERROR\] GUARD REFUSED' "${GUARD_FILE}"; then
+  sed -n 's/^prompt //p' "${GUARD_FILE}" >&2
+  rm -f "${GUARD_FILE}"
   exit 2
 fi
 
@@ -261,12 +274,13 @@ else
 fi
 SQLCL_EXIT=${PIPESTATUS[0]}
 set -e
+rm -f "${GUARD_FILE}"
 
-# Any ORA-, PLS- or SP2- line, SQL Error line, Unknown Command or connection failure fails the run even
-# if SQLcl exited 0. SQLcl carries on after Unknown Command without acting on whenever sqlerror. The
-# exit code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
+# Any ORA-, PLS- or SP2- line, SQL Error line, Unknown Command, guard refusal or connection failure
+# fails the run even if SQLcl exited 0. SQLcl carries on after Unknown Command without acting on
+# whenever sqlerror. The exit code is "failure", never sql.sqlcode: an exit code keeps only the low 8 bits, so an error whose
 # number is a multiple of 256 (ORA-01536, quota exceeded) used to exit 0 and be logged as SUCCESS.
-FAILURE_PATTERN='^(SQL Error: )?(ORA|PLS|SP2)-[0-9]|^Unknown connection\b|^Unknown Command'
+FAILURE_PATTERN='^(SQL Error: )?(ORA|PLS|SP2)-[0-9]|^Unknown connection\b|^Unknown Command|^\[ERROR\] (GUARD REFUSED|CONNECT FAILED)'
 if [[ "${SQLCL_EXIT}" -eq 0 ]] && grep -Eq "${FAILURE_PATTERN}" "${LOG_FILE}"; then
   SQLCL_EXIT=1
 fi

@@ -2,3 +2,4 @@
 .codex/
 /logs/
 config/connections.conf
+/tmp/

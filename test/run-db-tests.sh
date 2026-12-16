@@ -5,8 +5,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 CONN=sql_runner_dev
-OUT="$(mktemp "${TMPDIR:-/tmp}/sql-runner-db-test.XXXXXX")"
-trap 'rm -f "${OUT}"' EXIT
+MAPS="$(mktemp -d "${TMPDIR:-/tmp}/sql-runner-db-test.XXXXXX")"
+OUT="${MAPS}/out.txt"
+trap 'rm -rf "${MAPS}" tmp/guard_.sql' EXIT
 FAILS=0
 OK='^PL/SQL procedure successfully completed'
 
@@ -39,9 +40,43 @@ check "session runs without error" '^(ORA|SP2)-' !
 
 run connect "${CONN}"
 check "connect prints one CONNECTED line" '^\[INFO\] CONNECTED SQL_RUNNER_DEV@[^ ]+$'
+check "connect warns when the map has no expect_db" '^\[WARN\] no expect_db in config/connections.conf$'
 
-run connect nosuch
+# The connection guard (spec Section 3.6), with maps in a temporary folder.
+printf 'dbtest = %s\n' "${CONN}" >"${MAPS}/plain.conf"
+printf 'dbtest = %s\nexpect_db = nosuchdb\n' "${CONN}" >"${MAPS}/wrong-db.conf"
+printf 'dbtest = %s\nexpect_db = roadkitdb\n' "${CONN}" >"${MAPS}/part-db.conf"
+printf 'dbtest = %s\nother = nosuch\n' "${CONN}" >"${MAPS}/unknown.conf"
+
+# Run a driver in a session started with /nolog, as the runner does, and keep what it prints.
+run_driver() {
+  local rc=0
+  printf '@bin/sql/session\n%s\nexit success\n' "$2" | SQL_RUNNER_CONFIG="$1" sql -S /nolog >"${OUT}" 2>&1 || rc=$?
+  echo "EXIT=${rc}" >>"${OUT}"
+}
+
+run_driver "${MAPS}/plain.conf" "@bin/sql/connect ${CONN}
+@bin/sql/connect nosuch
+prompt AFTER REFUSED CONNECT"
+check "a refused name prints GUARD REFUSED" '^\[ERROR\] GUARD REFUSED nosuch: not in '
+check "a refused name ends the session before the connect" '^(Unknown connection|AFTER REFUSED)' !
+check "a refused name ends the session with failure" '^EXIT=1$'
+
+run_driver "${MAPS}/unknown.conf" "@bin/sql/connect ${CONN}
+@bin/sql/connect nosuch
+select 'USER=' || user from dual;"
 check "connect to an unknown saved connection fails" '^Unknown connection nosuch'
+check "a failed connect prints CONNECT FAILED" '^\[ERROR\] CONNECT FAILED$'
+check "a failed connect ends the session before the next statement" '^(USER=|SP2-0640)' !
+check "a failed connect ends the session with failure" '^EXIT=[1-9]'
+
+run_driver "${MAPS}/wrong-db.conf" "@bin/sql/connect ${CONN}"
+check "a wrong expect_db raises ORA-20992" '^ORA-20992: Connected to .*, expected nosuchdb'
+check "a wrong expect_db ends the session with failure" '^EXIT=[1-9]'
+
+run_driver "${MAPS}/part-db.conf" "@bin/sql/connect ${CONN}"
+check "a matching part of the database name passes" '^\[INFO\] CONNECTED SQL_RUNNER_DEV@[^ ]+$'
+check "a matching part of the database name exits with success" '^EXIT=0$'
 
 run log BEGIN step_one
 check "log prints date, time, BEGIN and name" '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} BEGIN step_one$'
@@ -52,6 +87,8 @@ run check_target road_kit_dev
 check "check_target raises ORA-20992 for another user" '^ORA-20992'
 run check_target "${CONN}" nosuchdb
 check "check_target raises ORA-20992 for another database" '^ORA-20992'
+run check_target "${CONN}" roadkitdb
+check "check_target passes for part of the database name in any case" "${OK}"
 
 run_text "create table srt_t (a number);
 create or replace package srt_dep as function f return number; end;

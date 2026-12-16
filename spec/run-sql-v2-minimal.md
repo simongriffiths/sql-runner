@@ -2,7 +2,7 @@
 
 **Version:** 0.4 (draft)
 **Date:** 2026-12-16
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6) and is not built. Open questions are in Section 8.
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -37,9 +37,10 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not contain the one given. The database match ignores case. |
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
 
+| `abort.sql`, `connected.sql` | from `connect.sql` | `abort.sql` prints `[ERROR] CONNECT FAILED` and runs `exit failure`. `connected.sql` does nothing (Section 3.6.2). |
 | `guard.sh` | `host bin/sql/guard.sh <saved connection>`, from `connect.sql` | Decides whether the connection may be used (Section 3.6.1). It writes a one-line SQL file that `connect.sql` then runs. |
 
-Each file is under 20 lines. `guard.sh` is a shell script because the guard must run before any database is connected.
+Each SQL file is under 20 lines, except `connect.sql` at 22. `guard.sh` is a 39-line shell script because the guard must run before any database is connected.
 
 ### 2.1 Why these settings
 
@@ -85,6 +86,7 @@ A run is FAILURE if SQLcl exits with a code other than 0, or the log has a line 
   error in a SQL statement;
 - `Unknown Command`. SQLcl prints this for a line it cannot parse, does not act on
   `whenever sqlerror`, and carries on, so today such a run is logged as SUCCESS.
+- `[ERROR] GUARD REFUSED` or `[ERROR] CONNECT FAILED`, from the connection guard (Section 3.6).
 
 ### 3.4 Console on failure
 
@@ -128,13 +130,32 @@ The guard writes `tmp/guard_<run id>.sql`. For an allowed connection it holds `p
 GUARD OK <connection>`. For a refused one it holds `prompt [ERROR] GUARD REFUSED <connection>:
 <reason>` and `exit failure`. `connect.sql` runs that file, so a refusal ends the session before the
 connect. The run id comes from the runner as `SQL_RUNNER_RUN_ID`, so two runs at once use different
-files. Run alone in SQLcl, the guard uses `config/connections.conf` and a file name without a run id.
+files. Run alone in SQLcl, the guard uses `config/connections.conf` and the file
+`tmp/guard_.sql`, because SQLcl expands an unset variable to nothing. The runner replaces any
+character outside `A-Z`, `a-z`, `0-9` and `_` in the run id with `_`, so the file name is always safe.
+
+A host command runs in the directory of the script that is running, not in the project root. So
+`connect.sql` changes to the project root, which SQLcl holds in `&_PWD`, before it starts the
+guard. It also deletes any earlier guard file first. If the guard cannot run, no file exists, the
+`@` that follows fails with SP2-0310, and the session ends.
+
+A saved connection listed under both a development name and a protected name is protected under
+either. The runner's own `--env` check and the guard use the same rule.
 
 #### 3.6.2 Disconnect first
 
-`connect.sql` runs `disconnect` before `connect -name`. If the connect then fails, the session is
-connected to nothing, and no later script can run in the schema it left. The failure prints a line
-that Section 3.3 counts as FAILURE.
+`connect.sql` runs `disconnect` before `connect -name`. Spike 2 (Section 8) showed why:
+
+- Without `disconnect`, a failed connect leaves the session connected as the earlier user, and the
+  next query runs there.
+- With `disconnect`, the next query fails with `SP2-0640: Not connected`.
+- In both cases SQLcl prints `Unknown connection <name>`, does not act on `whenever sqlerror`, and
+  carries on to the end of the script.
+
+So `connect.sql` also ends the session on a failed connect. Before the connect it sets the next file
+to `bin/sql/abort`. After the connect it selects `bin/sql/connected` into that setting. If the
+session is not connected, the select fails and the setting keeps `bin/sql/abort`, which prints
+`[ERROR] CONNECT FAILED` and runs `exit failure`.
 
 #### 3.6.3 Database reached
 
@@ -236,7 +257,7 @@ Tests for the connection guard (Section 3.6):
 
 ## 6. Size
 
-Eight SQL files of under 20 lines each, and `guard.sh`, in `bin/sql/`. About 30 lines change in
+Ten SQL files and `guard.sh` in `bin/sql/`, 136 lines in all. About 30 lines change in
 `bin/run-sql.sh`. The installer copies `bin/sql/`, including `guard.sh`, and must set it executable.
 
 ## 7. Not in this specification
@@ -248,18 +269,30 @@ separate decisions.
 
 ## 8. Open questions and spikes
 
-1. **Spike: cost of a connect inside the session.** Measure `connect -name` inside one session
-   against a new `sql -name` session, on adbdemo02 and on quoratedb. ai-live-hub measured 1.5 to
-   3.4 seconds for a new session on adbdemo02. The saving for drivers that connect to many schemas
-   depends on this.
-2. **Spike: a failed connect inside the session.** With and without `disconnect` first, connect to
-   a saved connection with a wrong password, then run a query. Record what SQLcl prints, whether
-   `whenever sqlerror` ends the session, and which schema the query runs in. Section 3.6.2 assumes
-   that after `disconnect` the query runs nowhere.
-3. **Spike: host commands inside the session.** Confirm that `host bin/sql/guard.sh` sees the
-   runner's environment (`SQL_RUNNER_CONFIG`, `ALLOW_PROD_SQL`, `SQL_RUNNER_RUN_ID`), and that the
-   file it writes can be run with `@` in the same session.
-4. Should `check_invalid` at the end of every run fail a schema that already held invalid objects
+1. **Spike 1, done 16 December: cost of a connect inside the session.** Five new `sql -name`
+   sessions, against five `disconnect` and `connect -name` pairs in one session, from Simon's Mac:
+
+   | Database | New session (median) | Each extra connect in one session |
+   |---|---|---|
+   | roadkitdb | 2.55 s | 1.22 s |
+   | adbdemo02 | 2.45 s | 1.15 s |
+   | quoratedb | 2.52 s | 1.31 s |
+   | adbdemo | 10.29 s | 9.28 s |
+
+   A connect inside the session saves about 1 second, the time SQLcl takes to start. The rest is the
+   connection itself. On adbdemo, a far database, that is about 9 seconds. A driver that stays in
+   one schema saves a whole session for each script. A driver that visits many schemas saves only
+   about 1 second for each.
+2. **Spike 2, done 16 December: a failed connect inside the session.** Tested with an unknown saved
+   connection name. The results are in Section 3.6.2. A wrong password was not tested, because that
+   needs a saved connection with a wrong password.
+3. **Spike 3, done 16 December: host commands inside the session.** A host command sees the
+   runner's exported variables, and a file it writes runs with `@` in the same session. A host
+   command runs in the directory of the running script (Section 3.6.1). SQLcl expands `$NAME` in an
+   `@` path. It reads `&&` in a host line as a substitution variable.
+4. **Paths with spaces.** The runner passes `@<script>` to SQLcl unquoted, so a script whose path
+   contains a space fails with SP2-0310. This was true before version 0.4.
+5. Should `check_invalid` at the end of every run fail a schema that already held invalid objects
    before the run? Section 3.2 says yes, so that they get fixed. On 16 December, seven dev schemas
    held none.
 

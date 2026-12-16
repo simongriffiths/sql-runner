@@ -1,0 +1,1 @@
+-- The connect succeeded: connect.sql runs this file, which does nothing.

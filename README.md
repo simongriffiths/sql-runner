@@ -79,6 +79,19 @@ SQL_RUNNER_CONFIG=/path/to/connections.conf bin/run-sql.sh --env dev --script ex
 
 `config/connections.conf` is ignored by git. Publish only `config/connections.conf.example`.
 
+The map is also the list of saved connections a repository may use. Two settings lines may go in it:
+
+```text
+expect_db=ADBDEMO02
+protected=yes
+```
+
+- `expect_db` names part of the database name. After each connect, the runner checks that the
+  database name contains it, ignoring case. A map without it gets a `[WARN]` line and no check.
+- `protected=yes` protects every connection in the map, as if each were production.
+
+A map lists the connections of one database. A repository with two databases keeps a map for each.
+
 ## Running SQL
 
 ```bash
@@ -90,6 +103,27 @@ Production execution is guarded:
 ```bash
 ALLOW_PROD_SQL=yes bin/run-sql.sh --env prod --script deploy/create/00_full.sql
 ```
+
+A saved connection is protected if any environment that maps to it is named `prod` or starts with
+`prod_`, or if the map holds `protected=yes`. A protected connection needs `ALLOW_PROD_SQL=yes`.
+The runner checks this with `bin/sql/guard.sh` before it starts SQLcl, and `connect` checks it again.
+
+### Connection guard
+
+Every connect goes through `@bin/sql/connect`: the runner's first connect, and any connect a driver
+makes inside the session. Before it connects, `connect` runs `bin/sql/guard.sh`, which reads the
+same map as the runner. The guard refuses a saved connection that is not on the right-hand side
+of a map line. It also refuses a protected connection unless `ALLOW_PROD_SQL=yes` is set. A refusal
+prints `[ERROR] GUARD REFUSED <connection>: <reason>` and ends the session before the connect.
+
+`connect` then disconnects before it connects. If the connect fails, `connect` prints
+`[ERROR] CONNECT FAILED` and ends the session, so no later statement runs. SQLcl itself would carry
+on after a failed connect, so `connect` checks for a session and runs `bin/sql/abort` when there is
+none, or `bin/sql/connected` when there is one.
+
+The guard writes its result to `tmp/guard_<run id>.sql`, and the runner removes it at the end of the
+run. Run alone in SQLcl, the guard reads `config/connections.conf` and writes `tmp/guard_.sql`.
+Keep `tmp/` out of git.
 
 The runner starts `sql /nolog` in the project root and sends one session:
 
@@ -105,7 +139,8 @@ exit success
 An object left invalid fails the run, and every later run in that schema until it is fixed.
 
 A run is FAILURE if SQLcl exits non-zero, or the log has a line starting `ORA-`, `PLS-`, `SP2-`,
-`SQL Error: ORA-`, `SQL Error: PLS-`, `SQL Error: SP2-`, `Unknown connection` or `Unknown Command`.
+`SQL Error: ORA-`, `SQL Error: PLS-`, `SQL Error: SP2-`, `Unknown connection`, `Unknown Command`,
+`[ERROR] GUARD REFUSED` or `[ERROR] CONNECT FAILED`.
 The runner never exits with `sql.sqlcode`: an exit code keeps only its low 8 bits, so an error number
 divisible by 256 (ORA-01536) would exit 0. On failure the console shows the failed step (the last
 `BEGIN` with no `END`), the first error line and the log path.
@@ -118,13 +153,17 @@ from any script with `@bin/sql/<file>`.
 | File | What it does |
 |---|---|
 | `session` | `whenever` settings, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on` |
-| `connect <saved connection>` | Connects, disables parallel DML, prints `[INFO] CONNECTED <user>@<database>` |
+| `connect <saved connection>` | Runs the connection guard, disconnects, connects, checks `expect_db` (ORA-20992), disables parallel DML, prints `[INFO] CONNECTED <user>@<database>` |
+| `abort`, `connected` | Run by `connect` after the connect: `abort` prints `[ERROR] CONNECT FAILED` and exits with failure; `connected` does nothing |
 | `log BEGIN\|END <name>` | Prints `<date time> BEGIN <name>`; no database call |
 | `compile_schema` | Recompiles invalid objects, if there are any |
 | `check_invalid` | Lists invalid objects with their errors and raises ORA-20990 |
 | `check_object <TYPE> <NAME>` | Raises ORA-20991 if the object is missing or invalid; quote `"PACKAGE BODY"` |
-| `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user or database |
+| `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user, or the database name does not contain `<DATABASE>` (case ignored) |
 | `check_empty` | Raises ORA-20993 if the schema holds any object |
+
+`guard.sh <saved connection>` is a shell script beside them. `connect` runs it before connecting.
+It must stay executable.
 
 `make db-test` tests these files in the saved connection `sql_runner_dev`.
 

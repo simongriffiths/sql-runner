@@ -124,7 +124,9 @@ for ERROR_LINE in \
   'SQL Error: PLS-00103: Encountered the symbol "END"' \
   'SQL Error: SP2-0552: Bind variable "X" not declared.' \
   'Unknown Command' \
-  'Unknown connection nosuch'; do
+  'Unknown connection nosuch' \
+  '[ERROR] GUARD REFUSED nosuch: not in connections.conf' \
+  '[ERROR] CONNECT FAILED'; do
   FAKE_SQLCL_ERROR="${WORK_DIR}/fake-sqlcl-error.sh"
   printf '%s\n' "${ERROR_LINE}" >"${WORK_DIR}/error-line.txt"
   cat >"${FAKE_SQLCL_ERROR}" <<SH
@@ -143,7 +145,7 @@ SH
   [[ "${ERROR_RUN_EXIT}" = "1" ]]
   grep -q '\[ERROR\] FAILURE' "${WORK_DIR}/error-run.out"
   grep -qxF "[ERROR] first error: ${ERROR_LINE}" "${WORK_DIR}/error-run.out"
-  grep -Eqx '\[ERROR\] log: logs/dev/runs/[0-9_]+_verify-connection_[0-9]+\.log' "${WORK_DIR}/error-run.out"
+  grep -Eqx '\[ERROR\] log: logs/dev/runs/[0-9_]+_verify_connection_[0-9]+\.log' "${WORK_DIR}/error-run.out"
   ! grep -q 'failed step' "${WORK_DIR}/error-run.out"
 done
 
@@ -180,6 +182,65 @@ SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
   "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/mention-run.out" 2>&1
 grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/mention-run.out"
 
+# The connection guard (spec Section 3.6.1). It runs in the project root and writes tmp/guard_<run id>.sql.
+GUARD_ROOT="${WORK_DIR}/guard-root"
+mkdir -p "${GUARD_ROOT}"
+printf '# map\ndev = saved_dev\nprod = saved_prod\nprod_admin = saved_admin\nexpect_db = ADBDEMO02\n' >"${GUARD_ROOT}/plain.conf"
+printf 'dev = saved_dev\nprotected=yes\n' >"${GUARD_ROOT}/protected.conf"
+# Run the guard for one connection and map, and print the file it wrote on one line.
+guard() {
+  (cd "${GUARD_ROOT}" && SQL_RUNNER_CONFIG="$2" SQL_RUNNER_RUN_ID=t1 ALLOW_PROD_SQL="${3:-}" \
+    "${PROJECT_ROOT}/bin/sql/guard.sh" "$1" >"${WORK_DIR}/guard.out" && paste -sd'|' tmp/guard_t1.sql)
+}
+[[ "$(guard saved_dev plain.conf)" = 'prompt [INFO] GUARD OK saved_dev|define expect_db = "ADBDEMO02"' ]]
+[[ ! -s "${WORK_DIR}/guard.out" ]]
+[[ "$(guard nosuch plain.conf)" = 'prompt [ERROR] GUARD REFUSED nosuch: not in plain.conf|exit failure' ]]
+[[ "$(guard ADBDEMO02 plain.conf)" = 'prompt [ERROR] GUARD REFUSED ADBDEMO02: not in plain.conf|exit failure' ]]
+for CONN in saved_prod saved_admin; do
+  [[ "$(guard "${CONN}" plain.conf)" = "prompt [ERROR] GUARD REFUSED ${CONN}: protected; set ALLOW_PROD_SQL=yes|exit failure" ]]
+  [[ "$(guard "${CONN}" plain.conf yes)" = "prompt [INFO] GUARD OK ${CONN}|define expect_db = \"ADBDEMO02\"" ]]
+done
+[[ "$(guard saved_dev protected.conf)" = 'prompt [ERROR] GUARD REFUSED saved_dev: protected; set ALLOW_PROD_SQL=yes|exit failure' ]]
+[[ "$(guard saved_dev protected.conf yes)" = 'prompt [INFO] GUARD OK saved_dev|define expect_db = ""' ]]
+grep -qx '\[WARN\] no expect_db in protected.conf' "${WORK_DIR}/guard.out"
+[[ "$(guard saved_dev missing.conf)" = 'prompt [ERROR] GUARD REFUSED saved_dev: connection map not found: missing.conf|exit failure' ]]
+[[ "$(cd "${GUARD_ROOT}" && SQL_RUNNER_CONFIG=plain.conf "${PROJECT_ROOT}/bin/sql/guard.sh" saved_dev && cat tmp/guard_.sql)" = \
+  "$(printf 'prompt [INFO] GUARD OK saved_dev\ndefine expect_db = "ADBDEMO02"')" ]]
+
+# The runner's own --env check uses the same rule: prod, prod_*, or a map with protected=yes.
+printf 'prod_tenancy = saved_tenancy\ndev = saved_dev\n' >"${WORK_DIR}/prod.conf"
+printf 'dev = saved_dev\nprotected = yes\n' >"${WORK_DIR}/protected.conf"
+for CASE in prod.conf:prod_tenancy protected.conf:dev; do
+  set +e
+  SQL_RUNNER_CONFIG="${WORK_DIR}/${CASE%%:*}" SQLCL_BIN="${FAKE_SQLCL}" \
+    "${PROJECT_ROOT}/bin/run-sql.sh" --env "${CASE##*:}" --script examples/verify-connection.sql >"${WORK_DIR}/prod-run.out" 2>&1
+  PROD_EXIT=$?
+  set -e
+  [[ "${PROD_EXIT}" = "2" ]]
+  grep -q 'GUARD REFUSED saved_.*: protected; set ALLOW_PROD_SQL=yes' "${WORK_DIR}/prod-run.out"
+done
+# The runner's check is the guard's: a connection listed under any prod name is protected.
+printf 'dev = saved_shared\nprod = saved_shared\n' >"${WORK_DIR}/shared.conf"
+set +e
+SQL_RUNNER_CONFIG="${WORK_DIR}/shared.conf" SQLCL_BIN="${FAKE_SQLCL}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/prod-run.out" 2>&1
+PROD_EXIT=$?
+set -e
+[[ "${PROD_EXIT}" = "2" ]]
+grep -qx '\[ERROR\] GUARD REFUSED saved_shared: protected; set ALLOW_PROD_SQL=yes' "${WORK_DIR}/prod-run.out"
+[[ -z "$(find "${PROJECT_ROOT}/tmp" -name 'guard_*_verify_connection_*.sql')" ]]
+SQL_RUNNER_CONFIG="${WORK_DIR}/prod.conf" ALLOW_PROD_SQL=yes SQLCL_BIN="${FAKE_SQLCL}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env prod_tenancy --script examples/verify-connection.sql >"${WORK_DIR}/prod-run.out" 2>&1
+grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/prod-run.out"
+
+# A script name with a space or other characters gives a run id of letters, digits and _ only.
+SPACED_SQL="${WORK_DIR}/my script-v2.sql"
+printf 'select 1 from dual;\n' >"${SPACED_SQL}"
+SQL_RUNNER_CONFIG="${CONFIG_FILE}" SQL_RUNNER_ALLOW_SOURCE_REPO_RUN=yes SQLCL_BIN="${FAKE_SQLCL}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script "${SPACED_SQL}" >"${WORK_DIR}/spaced-run.out" 2>&1
+grep -Eqx '\[INFO\] RUN_ID=[0-9]{8}_[0-9]{6}_my_script_v2_[0-9]+' "${WORK_DIR}/spaced-run.out"
+grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/spaced-run.out"
+
 # The installer copies only the runner's scripts into a project, never bin/install-road-secrets.sh,
 # and leaves the modes of a project's own scripts in bin/ alone.
 INSTALL_TARGET="${WORK_DIR}/install-target"
@@ -192,6 +253,8 @@ chmod 644 "${INSTALL_TARGET}/bin/project-own.sh"
 for SQL_FILE in "${PROJECT_ROOT}/bin/sql/"*.sql; do
   [[ -f "${INSTALL_TARGET}/bin/sql/$(basename "${SQL_FILE}")" ]]
 done
+[[ -x "${INSTALL_TARGET}/bin/sql/guard.sh" ]]
+[[ -f "${INSTALL_TARGET}/bin/sql/abort.sql" && -f "${INSTALL_TARGET}/bin/sql/connected.sql" ]]
 [[ ! -e "${INSTALL_TARGET}/bin/install-road-secrets.sh" ]]
 [[ ! -x "${INSTALL_TARGET}/bin/project-own.sh" ]]
 

@@ -43,7 +43,7 @@ After install, ask the user to configure `config/connections.conf` unless it alr
    - `bin/db-history-failures.sh <term>`
 5. For more than one script, write a driver that brackets each call with `@bin/sql/log BEGIN <file>` and `@bin/sql/log END <file>`, and run the driver once.
 6. Run SQL only through the target project's `bin/run-sql.sh --env <env> --script <file.sql>`.
-7. For production, require explicit user confirmation and `ALLOW_PROD_SQL=yes`.
+7. For production, require explicit user confirmation and `ALLOW_PROD_SQL=yes`. A saved connection listed under an environment named `prod` or `prod_<anything>` is production, and so is every connection in a map that holds `protected=yes`.
 8. After execution, review:
    - console status
    - log file path
@@ -68,7 +68,11 @@ If `road-secrets` is not installed, tell the user about `bin/install-road-secret
 
 ## Drivers and bin/sql files
 
-The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid`. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`. A driver looks like this:
+The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid`. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`.
+
+Every connect, the runner's first one and any in a driver, goes through `@bin/sql/connect <saved connection>`. It runs `bin/sql/guard.sh` first. The guard refuses a connection that is not in the connection map, and a protected one without `ALLOW_PROD_SQL=yes`. A refusal prints `[ERROR] GUARD REFUSED` and ends the session. A failed connect prints `[ERROR] CONNECT FAILED` and ends the session too. If the map holds `expect_db=<name>`, `connect` raises ORA-20992 when the database name does not contain it. Never connect with a bare `connect` command, which skips the guard.
+
+A driver looks like this:
 
 ```sql
 @bin/sql/log BEGIN deploy/create/10_tables/items.sql

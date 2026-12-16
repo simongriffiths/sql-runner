@@ -10,17 +10,31 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 
 ### Audited SQLcl run wrapper
 - **Slug:** sqlcl-audited-run
-- **Summary:** `run-sql.sh` runs one SQL script through a saved SQLcl connection, chosen by a logical environment name, so no password appears in the repo or on the command line. It stops on the first SQL or OS error with a rollback and exits with failure (never `sql.sqlcode`, whose low 8 bits can be 0), fails any run whose log has an `ORA-`, `PLS-` or `SP2-` line, checks `USER_ERRORS` afterwards so compile errors land in the same log, and writes a log recording the script hash, git commit and whether the working tree was dirty.
-- **Location:** `bin/run-sql.sh`, `config/connections.conf.example`, `examples/verify-connection.sql`, `README.md`
+- **Summary:** `run-sql.sh` runs one SQL script in one `sql /nolog` session, through a saved SQLcl connection chosen by a logical environment name, so no password appears in the repo or on the command line. The session is built from small files in `bin/sql/`. It stops on the first SQL or OS error with a rollback and exits with failure (never `sql.sqlcode`, whose low 8 bits can be 0). It fails any run whose log has an `ORA-`, `PLS-`, `SP2-`, `Unknown connection` or `Unknown Command` line, and any run that leaves an invalid object. The log records the script hash, git commit and whether the working tree was dirty.
+- **Location:** `bin/run-sql.sh`, `bin/sql/session.sql`, `bin/sql/connect.sql`, `bin/sql/check_invalid.sql`, `config/connections.conf.example`, `examples/verify-connection.sql`, `README.md`
 - **Status:** in-use
-- **Notes:** Running against `prod` also needs `ALLOW_PROD_SQL=yes`. The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
+- **Notes:** An environment named `prod` or `prod_*`, or any environment in a map that holds `protected=yes`, also needs `ALLOW_PROD_SQL=yes`. Every connect goes through the connection guard (`sqlcl-connection-guard`). The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
+
+### Connection guard inside a SQLcl session
+- **Slug:** sqlcl-connection-guard
+- **Summary:** Every connect in a session, including one a driver makes, goes through `@bin/sql/connect`. It first runs a shell guard through `host`, which allows only saved connections listed in the repository's connection map and refuses protected ones without `ALLOW_PROD_SQL=yes`. The guard writes a small SQL file that the session runs, so a refusal ends the session before the connect. `connect` then disconnects, connects, and checks that the database name contains the map's `expect_db`.
+- **Location:** `bin/sql/guard.sh`, `bin/sql/connect.sql`, `bin/sql/abort.sql`, `bin/sql/connected.sql`, `bin/run-sql.sh`, `test/run-db-tests.sh`
+- **Status:** experimental
+- **Notes:** SQLcl runs a `host` command in the directory of the script that calls it, so the guard is started from SQLcl's `_PWD`, the project root. SQLcl expands `$NAME` from the environment in an `@` path, which is how `connect` finds the guard file for its run. SQLcl does not end the session after a failed connect, so `connect` presets a substitution variable to `bin/sql/abort` and a query that needs a session sets it to `bin/sql/connected`, then runs the file it names. Specified in `spec/run-sql-v2-minimal.md` Section 3.6.
 
 ### INTENT block in each SQL script
 - **Slug:** sql-intent-block
 - **Summary:** Each SQL script opens with a comment block giving its purpose, approach, reason, expected objects, risk and what earlier history was checked. The runner copies the block into the run log and the history record, so a later reader can see why a script was run, not only what it did.
 - **Location:** `bin/run-sql.sh`, `bin/db-history-init.sh`, `skills/sql-runner/SKILL.md`
+- **Status:** superseded
+- **Notes:** Replaced by `sql-driver-step-lines`. Since run-sql v2 the runner no longer copies the block, and the `intent` column is empty for new runs. The block ran from `-- INTENT:` to `-- END INTENT`.
+
+### Driver with BEGIN and END step lines
+- **Slug:** sql-driver-step-lines
+- **Summary:** A driver script lists `@` calls in order and brackets each one with `@bin/sql/log BEGIN <file>` and `@bin/sql/log END <file>`, so a whole tree runs in one SQLcl session. The log shows which file produced each piece of output and when it started and finished. On failure the runner names the last `BEGIN` without an `END` as the failed step.
+- **Location:** `bin/sql/log.sql`, `bin/run-sql.sh`, `skills/sql-runner/SKILL.md`
 - **Status:** in-use
-- **Notes:** The block runs from `-- INTENT:` to `-- END INTENT`. A script without one still runs; the intent is recorded as empty.
+- **Notes:** The call to `log.sql` must be its own line with the file name written out. Specified in `spec/run-sql-v2-minimal.md` Section 4.1.
 
 ### Run history rebuilt from log files
 - **Slug:** sqlite-run-history
