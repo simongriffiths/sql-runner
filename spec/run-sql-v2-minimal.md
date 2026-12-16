@@ -1,8 +1,8 @@
 # run-sql v2: minimal specification
 
-**Version:** 0.3 (draft)
-**Date:** 2026-12-15
-**Status:** Approved on 16 December 2026. Built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Open questions are in Section 8.
+**Version:** 0.4 (draft)
+**Date:** 2026-12-16
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6) and is not built. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -29,15 +29,17 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | File | Called as | What it does |
 |---|---|---|
 | `session.sql` | `@bin/sql/session` | Sets `whenever oserror` and `whenever sqlerror exit failure rollback`, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on`. |
-| `connect.sql` | `@bin/sql/connect <saved connection>` | Runs `connect -name <saved connection>`, then `alter session disable parallel dml`, then prints `[INFO] CONNECTED <user>@<database>`. |
+| `connect.sql` | `@bin/sql/connect <saved connection>` | Runs the connection guard (Section 3.6), disconnects, runs `connect -name <saved connection>`, checks the database reached (Section 3.6), then runs `alter session disable parallel dml` and prints `[INFO] CONNECTED <user>@<database>`. |
 | `log.sql` | `@bin/sql/log BEGIN <name>` | Prints `<date and time> BEGIN <name>` (or `END`) with a host `echo`. It makes no database call. |
 | `compile_schema.sql` | `@bin/sql/compile_schema` | If any object in `USER_OBJECTS` is invalid, runs `dbms_utility.compile_schema(user, compile_all => false)`. Otherwise does nothing. |
 | `check_invalid.sql` | `@bin/sql/check_invalid` | If any object is invalid, prints each one with its `USER_ERRORS` rows and raises `ORA-20990`. |
 | `check_object.sql` | `@bin/sql/check_object <TYPE> <NAME>` | Raises `ORA-20991` if the object does not exist or is invalid. `TYPE` with a space, such as `PACKAGE BODY`, is quoted. |
-| `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user, or database name, is not the one given. |
+| `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not contain the one given. The database match ignores case. |
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
 
-Each file is under 20 lines.
+| `guard.sh` | `host bin/sql/guard.sh <saved connection>`, from `connect.sql` | Decides whether the connection may be used (Section 3.6.1). It writes a one-line SQL file that `connect.sql` then runs. |
+
+Each file is under 20 lines. `guard.sh` is a shell script because the guard must run before any database is connected.
 
 ### 2.1 Why these settings
 
@@ -100,6 +102,50 @@ entry B-06.
 
 The runner stops copying a script's comment INTENT block into the log. The `intent` column of the
 run history is empty for new runs.
+
+### 3.6 Connection guard
+
+Every connect goes through `connect.sql`: the runner's own first connect, and any connect a driver
+makes inside the session (Section 4.4). The guard therefore covers both. Before version 0.4, a
+driver could connect to any saved connection, including a live one, and `ALLOW_PROD_SQL` was
+checked only for the runner's own `--env`.
+
+#### 3.6.1 Which connections may be used
+
+`guard.sh` reads the connection map that the runner uses: the file named by `SQL_RUNNER_CONFIG`, or
+`config/connections.conf`. SQLcl passes its environment to host commands, so the setting reaches
+the guard inside the session.
+
+- The saved connection must appear on the right-hand side of a line in the map. Any other name is
+  refused. The map is the list of connections a repository may use.
+- A connection is protected if its environment name is `prod` or starts with `prod_`, or if the map
+  holds the line `protected=yes`, which protects every connection in it.
+- A protected connection is refused unless `ALLOW_PROD_SQL=yes` is set.
+- The runner's own check for `--env` uses the same rule. Today it checks only the name `prod`, so
+  road-tracker's `prod_tenancy` and `prod_admin` run without the override.
+
+The guard writes `tmp/guard_<run id>.sql`. For an allowed connection it holds `prompt [INFO]
+GUARD OK <connection>`. For a refused one it holds `prompt [ERROR] GUARD REFUSED <connection>:
+<reason>` and `exit failure`. `connect.sql` runs that file, so a refusal ends the session before the
+connect. The run id comes from the runner as `SQL_RUNNER_RUN_ID`, so two runs at once use different
+files. Run alone in SQLcl, the guard uses `config/connections.conf` and a file name without a run id.
+
+#### 3.6.2 Disconnect first
+
+`connect.sql` runs `disconnect` before `connect -name`. If the connect then fails, the session is
+connected to nothing, and no later script can run in the schema it left. The failure prints a line
+that Section 3.3 counts as FAILURE.
+
+#### 3.6.3 Database reached
+
+A map may hold the line `expect_db=<name>`, for example `expect_db=ADBDEMO02`. After each connect,
+`connect.sql` checks that the database name contains it, ignoring case, and raises `ORA-20992`
+otherwise. Autonomous Database names start with a generated prefix, such as
+`G04882E973A17CF_ADBDEMO02`, so a whole-name match would need that prefix in every map. A map
+without `expect_db` gets no check, and the guard prints `[WARN] no expect_db in <map>`.
+
+`expect_db` belongs to the map, because a map lists the connections of one database. A repository
+with two databases, such as ai-live-hub, keeps a map for each one.
 
 ## 4. Conventions for scripts
 
@@ -181,10 +227,17 @@ that does not compile and with a dependent package invalidated by a table change
 `make test` stays offline and covers the shell: the session text of Section 3.2, each failure line
 of Section 3.3, and the console lines of Section 3.4 with and without `BEGIN` lines.
 
+Tests for the connection guard (Section 3.6):
+
+- `guard.sh`, offline: a name not in the map, a `prod` and a `prod_` environment with and without
+  `ALLOW_PROD_SQL=yes`, a map with `protected=yes`, and a map without `expect_db`.
+- In `sql_runner_dev`: a driver that connects to a refused name ends before the connect, a wrong
+  `expect_db` raises `ORA-20992`, and a matching part of the database name passes.
+
 ## 6. Size
 
-Eight files of under 20 lines each in `bin/sql/`. About 30 lines change in `bin/run-sql.sh`. The
-installer copies `bin/sql/`.
+Eight SQL files of under 20 lines each, and `guard.sh`, in `bin/sql/`. About 30 lines change in
+`bin/run-sql.sh`. The installer copies `bin/sql/`, including `guard.sh`, and must set it executable.
 
 ## 7. Not in this specification
 
@@ -193,9 +246,41 @@ and convert tools, and changes to the history schema are dropped. Installing the
 instead of copying it, a read mode for ad-hoc queries, and dropping the `GIT_DIRTY` record remain
 separate decisions.
 
-## 8. Open questions
+## 8. Open questions and spikes
 
-1. Does `connect -name` inside a SQLcl session started with `/nolog` take as long as `sql -name`
-   on a far database? It should, but it has not been measured.
-2. Should `check_invalid` at the end of every run fail a schema that already held invalid objects
-   before the run? Section 3.2 says yes, so that they get fixed.
+1. **Spike: cost of a connect inside the session.** Measure `connect -name` inside one session
+   against a new `sql -name` session, on adbdemo02 and on quoratedb. ai-live-hub measured 1.5 to
+   3.4 seconds for a new session on adbdemo02. The saving for drivers that connect to many schemas
+   depends on this.
+2. **Spike: a failed connect inside the session.** With and without `disconnect` first, connect to
+   a saved connection with a wrong password, then run a query. Record what SQLcl prints, whether
+   `whenever sqlerror` ends the session, and which schema the query runs in. Section 3.6.2 assumes
+   that after `disconnect` the query runs nowhere.
+3. **Spike: host commands inside the session.** Confirm that `host bin/sql/guard.sh` sees the
+   runner's environment (`SQL_RUNNER_CONFIG`, `ALLOW_PROD_SQL`, `SQL_RUNNER_RUN_ID`), and that the
+   file it writes can be run with `@` in the same session.
+4. Should `check_invalid` at the end of every run fail a schema that already held invalid objects
+   before the run? Section 3.2 says yes, so that they get fixed. On 16 December, seven dev schemas
+   held none.
+
+## 9. Requests from ai-live-hub, 16 December 2026
+
+ai-live-hub asked for five changes so it can install v2 unchanged
+(`ai-live-hub/docs/sql-runner-v2-adoption.md`). Two are in this version. Three need no runner
+change.
+
+| Request | Answer |
+|---|---|
+| Protected targets, including connects inside a session | Section 3.6.1. |
+| Expected database after every connect, with a match on part of the name | Section 3.6.3. |
+| Choice of connection map, and a connection prefix for each database | Already supported: `SQL_RUNNER_CONFIG` names the map. A wrapper can set it from `LIVEHUB_CONF`. A prefix is part of the connection names in the map, so the runner does not need it. |
+| Rendering `{{SETTING}}` placeholders, and refusing to render for a protected map | Stays in the repository. A wrapper renders into `tmp/` and calls the runner on the result. The wrapper refuses to render when the map holds `protected=yes` or the environment is protected. |
+| Installer keeps a repository's own files | Done in `3fce3cc`. The installer copies only `bin/run-sql.sh`, `bin/db-history-*.sh` and `bin/sql/`. A repository keeps its guards in its own files, not in `bin/run-sql.sh`. |
+
+ai-live-hub also asked for `check_invalid` to run only at the end of a part, because a later script
+sometimes fixes objects an earlier one left invalid. `check_invalid` runs once, at the end of a
+runner call. Once a part is a driver, a later script in it runs before the check. The six runs that
+would have failed were separate runner calls.
+
+When version 0.4 is built and its spikes are done, sql-runner is tagged `v2.0.0`, and PATTERNS.md and
+atlas ledger entry B-06 are updated. ai-live-hub pins its install to the tag.
