@@ -1,4 +1,4 @@
-An auditable SQLcl runner for Oracle projects: every run is logged with its stated intent and indexed into a searchable SQLite history. It is upstream of the copies installed in other repos as `skills/sql-runner`.
+An auditable SQLcl runner for Oracle projects: every run is logged and indexed into a searchable SQLite history. The current release is tag `v2.0.1`. It is upstream of the copies installed in other repos as `skills/sql-runner`.
 
 The rules for this file are in `road-atlas/patterns/SPEC.md`. Check it with
 `../road-atlas/bin/check-patterns.sh .`
@@ -13,14 +13,14 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 - **Summary:** `run-sql.sh` runs one SQL script in one `sql /nolog` session, through a saved SQLcl connection chosen by a logical environment name, so no password appears in the repo or on the command line. The session is built from small files in `bin/sql/`. It stops on the first SQL or OS error with a rollback and exits with failure (never `sql.sqlcode`, whose low 8 bits can be 0). It fails any run whose log has an `ORA-`, `PLS-`, `SP2-`, `Unknown connection` or `Unknown Command` line, and any run that leaves an invalid object. The log records the script hash, git commit and whether the working tree was dirty.
 - **Location:** `bin/run-sql.sh`, `bin/sql/session.sql`, `bin/sql/connect.sql`, `bin/sql/check_invalid.sql`, `config/connections.conf.example`, `examples/verify-connection.sql`, `README.md`
 - **Status:** in-use
-- **Notes:** An environment named `prod` or `prod_*`, or any environment in a map that holds `protected=yes`, also needs `ALLOW_PROD_SQL=yes`. Every connect goes through the connection guard (`sqlcl-connection-guard`). The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
+- **Notes:** An environment named `prod` or `prod_*`, or any environment in a map that holds `protected=yes`, also needs `ALLOW_PROD_SQL=yes`. Every connect goes through the connection guard (`sqlcl-connection-guard`). The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. road-kit has v2 from before the `v2.0.0` tag, without the connection guard. The others have v1. ai-live-hub plans to pin `v2.0.1`. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
 
 ### Connection guard inside a SQLcl session
 - **Slug:** sqlcl-connection-guard
 - **Summary:** Every connect in a session, including one a driver makes, goes through `@bin/sql/connect`. It first runs a shell guard through `host`, which allows only saved connections listed in the repository's connection map and refuses protected ones without `ALLOW_PROD_SQL=yes`. The guard writes a small SQL file that the session runs, so a refusal ends the session before the connect. `connect` then disconnects, connects, and checks that the database name is the map's `expect_db`, or ends with `_` and `expect_db`, ignoring case.
 - **Location:** `bin/sql/guard.sh`, `bin/sql/connect.sql`, `bin/sql/abort.sql`, `bin/sql/connected.sql`, `bin/run-sql.sh`, `test/run-db-tests.sh`
 - **Status:** experimental
-- **Notes:** SQLcl runs a `host` command in the directory of the script that calls it, so the guard is started from SQLcl's `_PWD`, the project root. SQLcl expands `$NAME` from the environment in an `@` path, which is how `connect` finds the guard file for its run. SQLcl does not end the session after a failed connect, so `connect` presets a substitution variable to `bin/sql/abort` and a query that needs a session sets it to `bin/sql/connected`, then runs the file it names. Specified in `spec/run-sql-v2-minimal.md` Section 3.6.
+- **Notes:** SQLcl runs a `host` command in the directory of the script that calls it, so the guard is started from SQLcl's `_PWD`, the project root. SQLcl expands `$NAME` from the environment in an `@` path, which is how `connect` finds the guard file for its run. SQLcl does not end the session after a failed connect, so `connect` presets a substitution variable to `bin/sql/abort` and a query that needs a session sets it to `bin/sql/connected`, then runs the file it names. Added in `v2.0.0`. In `v2.0.1` the database match became exact: `v2.0.0` accepted any database name that contained `expect_db`, so `ADBDEMO` passed on adbdemo02. Specified in `spec/run-sql-v2-minimal.md` Section 3.6.
 
 ### INTENT block in each SQL script
 - **Slug:** sql-intent-block
@@ -59,14 +59,14 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 
 ### Installer into another repo
 - **Slug:** sql-runner-installer
-- **Summary:** Copies the runner scripts, the example connection map and the smoke-test script into a target repo, either from a local checkout or from a shallow clone of GitHub. An existing `config/connections.conf` is kept.
+- **Summary:** Copies `bin/run-sql.sh`, `bin/db-history-*.sh`, `bin/sql/`, the example connection map and the smoke-test script into a target repo, either from a local checkout or from a shallow clone of GitHub. An existing `config/connections.conf` is kept. Since `v2.0.1`, an existing `config/connections.conf.example` and `docs/publishing-checklist.md` are kept too.
 - **Location:** `skills/sql-runner/scripts/install-sql-runner.sh`, `skills/sql-runner/references/workflow.md`
 - **Status:** in-use
-- **Notes:** Updating is the same command: it overwrites `bin/*.sh`, so local edits to an installed copy are lost. It does not copy `skills/sql-runner` itself.
+- **Notes:** Updating is the same command. It overwrites the files it copies, so local edits to them are lost; a repo's other `bin/` files are left alone. It does not copy `skills/sql-runner` itself. It has no option to choose a tag: to pin a release, clone sql-runner at the tag and run that clone's installer with `--source local`.
 
 ### Agent skill for the runner
 - **Slug:** sql-runner-agent-skill
-- **Summary:** A skill that tells coding agents to run SQL only through the project's own runner, to search history first, to add an INTENT block, and to get explicit confirmation before touching production. It also carries Codex agent settings.
+- **Summary:** A skill that tells coding agents to run SQL only through the project's own runner, to search history first, to wrap the files of a run in a driver with step lines, and to get explicit confirmation before touching production. It also carries Codex agent settings.
 - **Location:** `skills/sql-runner/SKILL.md`, `skills/sql-runner/references/workflow.md`, `skills/sql-runner/agents/openai.yaml`, `skills/sql-runner/scripts/install-sql-runner.sh`
 - **Status:** in-use
 - **Notes:** A model for packaging any repo tool as an agent skill: core rule, step-by-step workflow, command list, and a longer reference read only when needed.
