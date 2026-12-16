@@ -55,8 +55,16 @@ copy_from_root() {
 
   mkdir -p "${TARGET_DIR}/bin" "${TARGET_DIR}/config" "${TARGET_DIR}/examples" "${TARGET_DIR}/docs"
 
-  cp "${source_root}/bin/"*.sh "${TARGET_DIR}/bin/"
-  chmod +x "${TARGET_DIR}/bin/"*.sh
+  # Copy only the runner's own scripts. bin/install-road-secrets.sh installs a per-user tool and
+  # must never go into a project. Set modes only on the files copied, so a project's own scripts
+  # in bin/ keep theirs.
+  local script name
+  for script in "${source_root}/bin/run-sql.sh" "${source_root}/bin/db-history-"*.sh; do
+    [[ -f "${script}" ]] || { echo "[ERROR] Missing runner script: ${script}" >&2; exit 1; }
+    name="$(basename "${script}")"
+    cp "${script}" "${TARGET_DIR}/bin/${name}"
+    chmod +x "${TARGET_DIR}/bin/${name}"
+  done
   mkdir -p "${TARGET_DIR}/bin/sql"
   cp "${source_root}/bin/sql/"*.sql "${TARGET_DIR}/bin/sql/"
 

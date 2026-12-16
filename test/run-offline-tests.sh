@@ -180,4 +180,19 @@ SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
   "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >"${WORK_DIR}/mention-run.out" 2>&1
 grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/mention-run.out"
 
+# The installer copies only the runner's scripts into a project, never bin/install-road-secrets.sh,
+# and leaves the modes of a project's own scripts in bin/ alone.
+INSTALL_TARGET="${WORK_DIR}/install-target"
+mkdir -p "${INSTALL_TARGET}/bin"
+printf '#!/usr/bin/env bash\n' >"${INSTALL_TARGET}/bin/project-own.sh"
+chmod 644 "${INSTALL_TARGET}/bin/project-own.sh"
+"${PROJECT_ROOT}/skills/sql-runner/scripts/install-sql-runner.sh" --target "${INSTALL_TARGET}" --source local >/dev/null
+[[ -x "${INSTALL_TARGET}/bin/run-sql.sh" ]]
+[[ -x "${INSTALL_TARGET}/bin/db-history-init.sh" ]]
+for SQL_FILE in "${PROJECT_ROOT}/bin/sql/"*.sql; do
+  [[ -f "${INSTALL_TARGET}/bin/sql/$(basename "${SQL_FILE}")" ]]
+done
+[[ ! -e "${INSTALL_TARGET}/bin/install-road-secrets.sh" ]]
+[[ ! -x "${INSTALL_TARGET}/bin/project-own.sh" ]]
+
 echo "[INFO] Offline tests passed"

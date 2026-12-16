@@ -16,7 +16,7 @@ skills/sql-runner/scripts/install-sql-runner.sh --target /path/to/project --sour
 
 The installer copies:
 
-- `bin/`
+- `bin/run-sql.sh`, the `bin/db-history-*.sh` scripts and `bin/sql/*.sql`. It does not copy `bin/install-road-secrets.sh`, which installs a per-user tool and does not belong in a project.
 - `config/connections.conf.example`
 - `examples/verify-connection.sql`
 - `docs/publishing-checklist.md`
