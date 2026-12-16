@@ -3,7 +3,7 @@
 **Version:** 0.1 (draft)
 **Date:** 2026-12-14
 **Repository:** `sql-runner`
-**Status:** Draft for review. Not built. Open questions are in Section 17.
+**Status:** Superseded on 16 December 2026 by `run-sql-v2-minimal.md`. Do not build from this file. Its build of 15 December was reverted (`7582e52`).
 
 ---
 

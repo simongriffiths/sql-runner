@@ -2,7 +2,7 @@
 
 **Version:** 0.3 (draft)
 **Date:** 2026-12-15
-**Status:** Draft for review. Not built. If approved, it replaces `run-sql-v2-spec-v1.md`.
+**Status:** Approved on 16 December 2026. Built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Open questions are in Section 8.
 
 ## 1. Purpose
 
