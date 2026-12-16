@@ -86,8 +86,10 @@ expect_db=ADBDEMO02
 protected=yes
 ```
 
-- `expect_db` names part of the database name. After each connect, the runner checks that the
-  database name contains it, ignoring case. A map without it gets a `[WARN]` line and no check.
+- `expect_db` names the database. After each connect, the runner checks that the database name
+  is that name, or ends with `_` and that name, ignoring case. Autonomous Database names start with
+  a tenancy prefix, so `expect_db=ADBDEMO02` matches `G04882E973A17CF_ADBDEMO02`, and
+  `expect_db=ADBDEMO` does not. A map without it gets a `[WARN]` line and no check.
 - `protected=yes` protects every connection in the map, as if each were production.
 
 A map lists the connections of one database. A repository with two databases keeps a map for each.
@@ -159,7 +161,7 @@ from any script with `@bin/sql/<file>`.
 | `compile_schema` | Recompiles invalid objects, if there are any |
 | `check_invalid` | Lists invalid objects with their errors and raises ORA-20990 |
 | `check_object <TYPE> <NAME>` | Raises ORA-20991 if the object is missing or invalid; quote `"PACKAGE BODY"` |
-| `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user, or the database name does not contain `<DATABASE>` (case ignored) |
+| `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user, or the database name is not `<DATABASE>` and does not end with `_<DATABASE>` (case ignored) |
 | `check_empty` | Raises ORA-20993 if the schema holds any object |
 
 `guard.sh <saved connection>` is a shell script beside them. `connect` runs it before connecting.

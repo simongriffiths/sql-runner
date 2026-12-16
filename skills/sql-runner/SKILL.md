@@ -70,7 +70,7 @@ If `road-secrets` is not installed, tell the user about `bin/install-road-secret
 
 The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid`. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`.
 
-Every connect, the runner's first one and any in a driver, goes through `@bin/sql/connect <saved connection>`. It runs `bin/sql/guard.sh` first. The guard refuses a connection that is not in the connection map, and a protected one without `ALLOW_PROD_SQL=yes`. A refusal prints `[ERROR] GUARD REFUSED` and ends the session. A failed connect prints `[ERROR] CONNECT FAILED` and ends the session too. If the map holds `expect_db=<name>`, `connect` raises ORA-20992 when the database name does not contain it. Never connect with a bare `connect` command, which skips the guard.
+Every connect, the runner's first one and any in a driver, goes through `@bin/sql/connect <saved connection>`. It runs `bin/sql/guard.sh` first. The guard refuses a connection that is not in the connection map, and a protected one without `ALLOW_PROD_SQL=yes`. A refusal prints `[ERROR] GUARD REFUSED` and ends the session. A failed connect prints `[ERROR] CONNECT FAILED` and ends the session too. If the map holds `expect_db=<name>`, `connect` raises ORA-20992 unless the database name is that name, or ends with `_` and that name, ignoring case. For example, `expect_db=ADBDEMO02` matches `G04882E973A17CF_ADBDEMO02` but `expect_db=ADBDEMO` does not. Never connect with a bare `connect` command, which skips the guard.
 
 A driver looks like this:
 

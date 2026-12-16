@@ -12,7 +12,7 @@ select user || '@' || sys_context('userenv', 'db_name') connected, 'bin/sql/conn
 set termout on
 @&next
 begin
-    if instr(upper(sys_context('userenv', 'db_name')), upper('&expect_db')) = 0 then
+    if upper(sys_context('userenv', 'db_name')) <> upper('&expect_db') and upper(sys_context('userenv', 'db_name')) not like '%\_' || upper('&expect_db') escape '\' then
         raise_application_error(-20992, 'Connected to ' || sys_context('userenv', 'db_name') || ', expected &expect_db');
     end if;
 end;

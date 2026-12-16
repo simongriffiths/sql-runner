@@ -46,6 +46,7 @@ check "connect warns when the map has no expect_db" '^\[WARN\] no expect_db in c
 printf 'dbtest = %s\n' "${CONN}" >"${MAPS}/plain.conf"
 printf 'dbtest = %s\nexpect_db = nosuchdb\n' "${CONN}" >"${MAPS}/wrong-db.conf"
 printf 'dbtest = %s\nexpect_db = roadkitdb\n' "${CONN}" >"${MAPS}/part-db.conf"
+printf 'dbtest = %s\nexpect_db = ROADKIT\n' "${CONN}" >"${MAPS}/prefix-db.conf"
 printf 'dbtest = %s\nother = nosuch\n' "${CONN}" >"${MAPS}/unknown.conf"
 
 # Run a driver in a session started with /nolog, as the runner does, and keep what it prints.
@@ -75,8 +76,11 @@ check "a wrong expect_db raises ORA-20992" '^ORA-20992: Connected to .*, expecte
 check "a wrong expect_db ends the session with failure" '^EXIT=[1-9]'
 
 run_driver "${MAPS}/part-db.conf" "@bin/sql/connect ${CONN}"
-check "a matching part of the database name passes" '^\[INFO\] CONNECTED SQL_RUNNER_DEV@[^ ]+$'
-check "a matching part of the database name exits with success" '^EXIT=0$'
+check "the name after the last underscore passes in any case" '^\[INFO\] CONNECTED SQL_RUNNER_DEV@[^ ]+$'
+check "the name after the last underscore exits with success" '^EXIT=0$'
+
+run_driver "${MAPS}/prefix-db.conf" "@bin/sql/connect ${CONN}"
+check "only part of the name after the underscore raises ORA-20992" '^ORA-20992: Connected to .*, expected ROADKIT'
 
 run log BEGIN step_one
 check "log prints date, time, BEGIN and name" '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} BEGIN step_one$'
@@ -88,7 +92,7 @@ check "check_target raises ORA-20992 for another user" '^ORA-20992'
 run check_target "${CONN}" nosuchdb
 check "check_target raises ORA-20992 for another database" '^ORA-20992'
 run check_target "${CONN}" roadkitdb
-check "check_target passes for part of the database name in any case" "${OK}"
+check "check_target passes for the name after the last underscore in any case" "${OK}"
 
 run_text "create table srt_t (a number);
 create or replace package srt_dep as function f return number; end;

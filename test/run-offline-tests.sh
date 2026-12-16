@@ -241,10 +241,11 @@ SQL_RUNNER_CONFIG="${CONFIG_FILE}" SQL_RUNNER_ALLOW_SOURCE_REPO_RUN=yes SQLCL_BI
 grep -Eqx '\[INFO\] RUN_ID=[0-9]{8}_[0-9]{6}_my_script_v2_[0-9]+' "${WORK_DIR}/spaced-run.out"
 grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/spaced-run.out"
 
-# The installer copies only the runner's scripts into a project, never bin/install-road-secrets.sh,
-# and leaves the modes of a project's own scripts in bin/ alone.
+# The installer copies only the runner's scripts into a project, never bin/install-road-secrets.sh.
+# It leaves the modes of a project's own scripts in bin/ alone and keeps its own connections.conf.example.
 INSTALL_TARGET="${WORK_DIR}/install-target"
-mkdir -p "${INSTALL_TARGET}/bin"
+mkdir -p "${INSTALL_TARGET}/bin" "${INSTALL_TARGET}/config"
+printf 'dev = project_own\n' >"${INSTALL_TARGET}/config/connections.conf.example"
 printf '#!/usr/bin/env bash\n' >"${INSTALL_TARGET}/bin/project-own.sh"
 chmod 644 "${INSTALL_TARGET}/bin/project-own.sh"
 "${PROJECT_ROOT}/skills/sql-runner/scripts/install-sql-runner.sh" --target "${INSTALL_TARGET}" --source local >/dev/null
@@ -257,5 +258,6 @@ done
 [[ -f "${INSTALL_TARGET}/bin/sql/abort.sql" && -f "${INSTALL_TARGET}/bin/sql/connected.sql" ]]
 [[ ! -e "${INSTALL_TARGET}/bin/install-road-secrets.sh" ]]
 [[ ! -x "${INSTALL_TARGET}/bin/project-own.sh" ]]
+printf 'dev = project_own\n' | cmp -s - "${INSTALL_TARGET}/config/connections.conf.example"
 
 echo "[INFO] Offline tests passed"

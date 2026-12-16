@@ -69,9 +69,15 @@ copy_from_root() {
   cp "${source_root}/bin/sql/"*.sql "${source_root}/bin/sql/guard.sh" "${TARGET_DIR}/bin/sql/"
   chmod +x "${TARGET_DIR}/bin/sql/guard.sh"
 
-  cp "${source_root}/config/connections.conf.example" "${TARGET_DIR}/config/connections.conf.example"
+  local file
+  for file in config/connections.conf.example docs/publishing-checklist.md; do
+    if [[ ! -f "${TARGET_DIR}/${file}" ]]; then
+      cp "${source_root}/${file}" "${TARGET_DIR}/${file}"
+    else
+      echo "[INFO] Preserved existing ${file}"
+    fi
+  done
   cp "${source_root}/examples/verify-connection.sql" "${TARGET_DIR}/examples/verify-connection.sql"
-  cp "${source_root}/docs/publishing-checklist.md" "${TARGET_DIR}/docs/publishing-checklist.md"
 
   if [[ ! -f "${TARGET_DIR}/config/connections.conf" ]]; then
     cp "${source_root}/config/connections.conf.example" "${TARGET_DIR}/config/connections.conf"

@@ -2,7 +2,7 @@
 
 **Version:** 0.4 (draft)
 **Date:** 2026-12-16
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. Open questions are in Section 8.
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -34,7 +34,7 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | `compile_schema.sql` | `@bin/sql/compile_schema` | If any object in `USER_OBJECTS` is invalid, runs `dbms_utility.compile_schema(user, compile_all => false)`. Otherwise does nothing. |
 | `check_invalid.sql` | `@bin/sql/check_invalid` | If any object is invalid, prints each one with its `USER_ERRORS` rows and raises `ORA-20990`. |
 | `check_object.sql` | `@bin/sql/check_object <TYPE> <NAME>` | Raises `ORA-20991` if the object does not exist or is invalid. `TYPE` with a space, such as `PACKAGE BODY`, is quoted. |
-| `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not contain the one given. The database match ignores case. |
+| `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not match the one given (Section 3.6.3). |
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
 
 | `abort.sql`, `connected.sql` | from `connect.sql` | `abort.sql` prints `[ERROR] CONNECT FAILED` and runs `exit failure`. `connected.sql` does nothing (Section 3.6.2). |
@@ -160,9 +160,11 @@ session is not connected, the select fails and the setting keeps `bin/sql/abort`
 #### 3.6.3 Database reached
 
 A map may hold the line `expect_db=<name>`, for example `expect_db=ADBDEMO02`. After each connect,
-`connect.sql` checks that the database name contains it, ignoring case, and raises `ORA-20992`
-otherwise. Autonomous Database names start with a generated prefix, such as
-`G04882E973A17CF_ADBDEMO02`, so a whole-name match would need that prefix in every map. A map
+`connect.sql` checks the database name and raises `ORA-20992` if it does not match. The name
+matches if it equals the whole database name, or the part after the last underscore, ignoring case.
+Autonomous Database names start with a generated prefix, such as `G04882E973A17CF_ADBDEMO02`, so
+`ADBDEMO02` matches that name and `ADBDEMO` does not. Version 2.0.0 accepted any name that the
+database name contained, so `ADBDEMO` passed on adbdemo02. Version 2.0.1 corrected this. A map
 without `expect_db` gets no check, and the guard prints `[WARN] no expect_db in <map>`.
 
 `expect_db` belongs to the map, because a map lists the connections of one database. A repository
