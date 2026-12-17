@@ -132,13 +132,19 @@ The runner starts `sql /nolog` in the project root and sends one session:
 ```sql
 @bin/sql/session
 @bin/sql/connect <saved connection>
+@bin/sql/compile_schema
+@bin/sql/check_invalid WARN
 @<script>
 @bin/sql/compile_schema
-@bin/sql/check_invalid
+@bin/sql/check_invalid FAIL
 exit success
 ```
 
-An object left invalid fails the run, and every later run in that schema until it is fixed.
+Before the script, the runner recompiles the schema and prints `[WARN] INVALID BEFORE RUN` for each
+object that is still invalid. This does not fail the run, so a script can fix the object.
+After the script, an object left invalid fails the run, and every later run in that schema until it
+is fixed. An object that was already invalid before the run is marked
+`(already invalid before the run)` on its `[ERROR] INVALID` line.
 
 A run is FAILURE if SQLcl exits non-zero, or the log has a line starting `ORA-`, `PLS-`, `SP2-`,
 `SQL Error: ORA-`, `SQL Error: PLS-`, `SQL Error: SP2-`, `Unknown connection`, `Unknown Command`,
@@ -154,12 +160,12 @@ from any script with `@bin/sql/<file>`.
 
 | File | What it does |
 |---|---|
-| `session` | `whenever` settings, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on` |
+| `session` | `whenever` settings, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on`; declares the bind variable `invalid_before` |
 | `connect <saved connection>` | Runs the connection guard, disconnects, connects, checks `expect_db` (ORA-20992), disables parallel DML, prints `[INFO] CONNECTED <user>@<database>` |
 | `abort`, `connected` | Run by `connect` after the connect: `abort` prints `[ERROR] CONNECT FAILED` and exits with failure; `connected` does nothing |
 | `log BEGIN\|END <name>` | Prints `<date time> BEGIN <name>`; no database call |
 | `compile_schema` | Recompiles invalid objects, if there are any |
-| `check_invalid` | Lists invalid objects with their errors and raises ORA-20990 |
+| `check_invalid WARN\|FAIL` | Lists invalid objects with their errors. `WARN` prints `[WARN] INVALID BEFORE RUN` lines and saves the names. `FAIL` prints `[ERROR] INVALID` lines, marks the saved names, and raises ORA-20990. With no argument, or any argument other than `WARN`, it runs as `FAIL`. Needs `session` first, which declares `invalid_before` |
 | `check_object <TYPE> <NAME>` | Raises ORA-20991 if the object is missing or invalid; quote `"PACKAGE BODY"` |
 | `check_target <USER> [<DATABASE>]` | Raises ORA-20992 if the session is on another user, or the database name is not `<DATABASE>` and does not end with `_<DATABASE>` (case ignored) |
 | `check_empty` | Raises ORA-20993 if the schema holds any object |

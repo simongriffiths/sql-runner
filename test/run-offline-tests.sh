@@ -109,7 +109,8 @@ SQL_RUNNER_CONFIG="${CONFIG_FILE}" \
   SQLCL_BIN="${FAKE_SQLCL_STDIN}" \
   "${PROJECT_ROOT}/bin/run-sql.sh" --env dev --script examples/verify-connection.sql >/dev/null 2>&1
 printf '%s\n' "args=/nolog" "cwd=${PROJECT_ROOT}" '@bin/sql/session' '@bin/sql/connect saved_dev' \
-  "@${PROJECT_ROOT}/examples/verify-connection.sql" '@bin/sql/compile_schema' '@bin/sql/check_invalid' \
+  '@bin/sql/compile_schema' '@bin/sql/check_invalid WARN' "@${PROJECT_ROOT}/examples/verify-connection.sql" \
+  '@bin/sql/compile_schema' '@bin/sql/check_invalid FAIL' \
   'exit success' | diff - "${STDIN_COPY}"
 grep -qx 'whenever sqlerror exit failure rollback' "${PROJECT_ROOT}/bin/sql/session.sql"
 ! grep -q 'sql.sqlcode' "${PROJECT_ROOT}/bin/sql/session.sql"

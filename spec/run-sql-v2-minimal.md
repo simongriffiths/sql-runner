@@ -2,7 +2,7 @@
 
 **Version:** 0.5 (draft)
 **Date:** 2026-12-17
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2) and is not built. Open questions are in Section 8.
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -21,7 +21,7 @@ starting SQLcl, writing the log, and deciding the outcome.
 ## 2. Files in `bin/sql/`
 
 Every file can be run on its own, for example
-`sql -name sql_runner_dev @bin/sql/check_invalid.sql`, and included from any script as
+`sql -name sql_runner_dev @bin/sql/check_empty.sql`, and included from any script as
 `@bin/sql/<file>`, because the runner starts SQLcl in the project root. Files that take
 parameters switch `set define on` around the lines that use `&1`, and switch it off again, so
 `&` stays literal in the scripts they are called from.
@@ -32,7 +32,7 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | `connect.sql` | `@bin/sql/connect <saved connection>` | Runs the connection guard (Section 3.6), disconnects, runs `connect -name <saved connection>`, checks the database reached (Section 3.6), then runs `alter session disable parallel dml` and prints `[INFO] CONNECTED <user>@<database>`. |
 | `log.sql` | `@bin/sql/log BEGIN <name>` | Prints `<date and time> BEGIN <name>` (or `END`) with a host `echo`. It makes no database call. |
 | `compile_schema.sql` | `@bin/sql/compile_schema` | If any object in `USER_OBJECTS` is invalid, runs `dbms_utility.compile_schema(user, compile_all => false)`. Otherwise does nothing. |
-| `check_invalid.sql` | `@bin/sql/check_invalid WARN` or `FAIL` | Prints each invalid object with its `USER_ERRORS` rows. `WARN` prints `[WARN] INVALID BEFORE RUN <type> <name>`, saves the names in `:invalid_before` and does not fail. `FAIL` prints `[ERROR] INVALID <type> <name>`, adds `(already invalid before the run)` for a name saved by `WARN`, and raises `ORA-20990` if any object is invalid. |
+| `check_invalid.sql` | `@bin/sql/check_invalid WARN` or `FAIL` | Prints each invalid object with its `USER_ERRORS` rows. `WARN` prints `[WARN] INVALID BEFORE RUN <type> <name>`, saves the names in `:invalid_before` and does not fail. No argument, or any argument other than `WARN`, means `FAIL`, so scripts written for 0.4 keep working. `FAIL` prints `[ERROR] INVALID <type> <name>`, adds `(already invalid before the run)` for a name saved by `WARN`, and raises `ORA-20990` if any object is invalid. |
 | `check_object.sql` | `@bin/sql/check_object <TYPE> <NAME>` | Raises `ORA-20991` if the object does not exist or is invalid. `TYPE` with a space, such as `PACKAGE BODY`, is quoted. |
 | `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not match the one given (Section 3.6.3). |
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
@@ -40,7 +40,7 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | `abort.sql`, `connected.sql` | from `connect.sql` | `abort.sql` prints `[ERROR] CONNECT FAILED` and runs `exit failure`. `connected.sql` does nothing (Section 3.6.2). |
 | `guard.sh` | `host bin/sql/guard.sh <saved connection>`, from `connect.sql` | Decides whether the connection may be used (Section 3.6.1). It writes a one-line SQL file that `connect.sql` then runs. |
 
-Each SQL file is under 20 lines, except `connect.sql` at 22. `guard.sh` is a 39-line shell script because the guard must run before any database is connected.
+Each SQL file is under 20 lines, except `connect.sql` at 22 and `check_invalid.sql` at 39. `check_invalid.sql` needs `@bin/sql/session` first, because the session declares `:invalid_before`; run alone it prints SP2-0552. `guard.sh` is a 39-line shell script because the guard must run before any database is connected.
 
 ### 2.1 Why these settings
 

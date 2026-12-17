@@ -17,6 +17,22 @@ run() { sql -S -name "${CONN}" "@bin/sql/$1" "${@:2}" </dev/null >"${OUT}" 2>&1 
 # Run SQL text in the test schema and keep what it prints.
 run_text() { printf '%s\nexit\n' "$1" | sql -S -name "${CONN}" >"${OUT}" 2>&1 || true; }
 
+# Run check_invalid after session, which declares its bind variable :invalid_before.
+run_check_invalid() { run_text "@bin/sql/session
+@bin/sql/check_invalid $1"; }
+
+# Run SQL text as a script through bin/run-sql.sh and keep the console and the log. The log is removed.
+run_runner() {
+  printf '%s\n' "$1" >"${MAPS}/script.sql"
+  DB_HISTORY_FILE="${MAPS}/history.sqlite" SQL_RUNNER_CONFIG="${MAPS}/part-db.conf" \
+    SQL_RUNNER_ALLOW_SOURCE_REPO_RUN=yes bin/run-sql.sh --env dbtest --script "${MAPS}/script.sql" \
+    >"${OUT}" 2>&1 || true
+  local log
+  log="$(sed -n 's/^\[INFO\] LOG_FILE=//p' "${OUT}")"
+  if [[ -f "${log}" ]]; then cat "${log}" >>"${OUT}" && rm -f "${log}"; fi
+  rmdir logs/dbtest/runs logs/dbtest 2>/dev/null || true
+}
+
 # Pass if the last output has a line matching the pattern (or, with !, has none).
 check() {
   local found=no
@@ -118,10 +134,36 @@ check "check_object raises ORA-20991 for an invalid object" '^ORA-20991'
 
 run compile_schema
 check "compile_schema runs with a body that does not compile" "${OK}"
-run check_invalid
-check "check_invalid names the invalid body" '^\[ERROR\] INVALID PACKAGE BODY SRT_BAD$'
+run_check_invalid FAIL
+check "check_invalid FAIL names the invalid body, unmarked without WARN" '^\[ERROR\] INVALID PACKAGE BODY SRT_BAD$'
 check "check_invalid prints its USER_ERRORS rows" 'PLS-00201'
 check "check_invalid raises ORA-20990" '^ORA-20990'
+
+# A run that starts with an invalid object reports it before the script and marks it at the end.
+run_runner "prompt SCRIPT RAN"
+check "a run that starts with an invalid body prints the WARN line" '^\[WARN\] INVALID BEFORE RUN PACKAGE BODY SRT_BAD$'
+if grep -n -e '^\[WARN\] INVALID BEFORE RUN' -e '^SCRIPT RAN$' "${OUT}" | head -1 | grep -q WARN; then
+  echo "[PASS] the WARN line comes before the script's output"
+else
+  echo "[FAIL] the WARN line comes before the script's output" && sed 's/^/    /' "${OUT}" && FAILS=$((FAILS + 1))
+fi
+check "the failure line marks the body as invalid before the run" \
+  '^\[ERROR\] INVALID PACKAGE BODY SRT_BAD \(already invalid before the run\)$'
+check "a run that leaves the body invalid ends FAILURE" '^\[ERROR\] FAILURE$'
+check "the first error is ORA-20990" '^\[ERROR\] first error: ORA-20990'
+
+# A script that calls check_invalid with no argument, after the runner's WARN, gets FAIL.
+run_runner "@bin/sql/check_invalid
+prompt AFTER"
+check "check_invalid with no argument in a run raises ORA-20990" '^ORA-20990'
+check "check_invalid with no argument stops the script on the invalid body" '^AFTER$' !
+
+# A run whose script fixes the invalid object succeeds, and its log still has the WARN line.
+run_runner "create or replace package body srt_bad as procedure p is begin null; end; end;
+/"
+check "a run that fixes the body prints the WARN line" '^\[WARN\] INVALID BEFORE RUN PACKAGE BODY SRT_BAD$'
+check "a run that fixes the body ends SUCCESS" '^\[INFO\] SUCCESS$'
+check "a run that fixes the body has no ERROR INVALID line" '^\[ERROR\] INVALID' !
 
 run_text "drop package srt_bad;
 alter table srt_t modify a varchar2(10);
@@ -131,8 +173,14 @@ check "a table change invalidates the dependent package body" 'STATUS=INVALID'
 run compile_schema
 run check_object '"PACKAGE BODY"' SRT_DEP
 check "compile_schema recompiles the dependent package body" "${OK}"
-run check_invalid
+run_check_invalid FAIL
 check "check_invalid passes when nothing is invalid" "${OK}"
+check "check_invalid prints no INVALID line when nothing is invalid" 'INVALID' !
+run_runner "@bin/sql/log END step_one
+@bin/sql/check_invalid
+prompt AFTER"
+check "check_invalid with no argument passes and the next line runs" '^AFTER$'
+check "check_invalid with no argument in a clean run ends SUCCESS" '^\[INFO\] SUCCESS$'
 
 run_text "drop package srt_dep;
 drop table srt_t purge;"

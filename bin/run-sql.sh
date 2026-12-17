@@ -258,9 +258,11 @@ run_session() {
   cd "${PROJECT_ROOT}" && "${SQLCL_BIN}" /nolog 2>&1 <<EOF
 @bin/sql/session
 @bin/sql/connect ${CONNECTION}
+@bin/sql/compile_schema
+@bin/sql/check_invalid WARN
 @${SCRIPT_PATH}
 @bin/sql/compile_schema
-@bin/sql/check_invalid
+@bin/sql/check_invalid FAIL
 exit success
 EOF
 }

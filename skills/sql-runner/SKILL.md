@@ -47,7 +47,8 @@ After install, ask the user to configure `config/connections.conf` unless it alr
 8. After execution, review:
    - console status
    - log file path
-   - any `[ERROR] INVALID` lines: the runner fails a run that leaves an invalid object
+   - any `[WARN] INVALID BEFORE RUN` lines: objects that were invalid before the script ran
+   - any `[ERROR] INVALID` lines: the runner fails a run that leaves an invalid object, and marks one that was already invalid before the run
    - SQLite history record when available
 9. Do not repeat a previously failed approach unless the new attempt explains why it differs.
 
@@ -68,7 +69,7 @@ If `road-secrets` is not installed, tell the user about `bin/install-road-secret
 
 ## Drivers and bin/sql files
 
-The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid`. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`.
+The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <saved connection>`, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid WARN`, then the script, then `@bin/sql/compile_schema` and `@bin/sql/check_invalid FAIL`. `WARN` reports invalid objects without failing the run, so a script can fix them. Scripts can include any file in `bin/sql/` with `@`: `log`, `connect`, `check_object`, `check_target` and `check_empty`.
 
 Every connect, the runner's first one and any in a driver, goes through `@bin/sql/connect <saved connection>`. It runs `bin/sql/guard.sh` first. The guard refuses a connection that is not in the connection map, and a protected one without `ALLOW_PROD_SQL=yes`. A refusal prints `[ERROR] GUARD REFUSED` and ends the session. A failed connect prints `[ERROR] CONNECT FAILED` and ends the session too. If the map holds `expect_db=<name>`, `connect` raises ORA-20992 unless the database name is that name, or ends with `_` and that name, ignoring case. For example, `expect_db=ADBDEMO02` matches `G04882E973A17CF_ADBDEMO02` but `expect_db=ADBDEMO` does not. Never connect with a bare `connect` command, which skips the guard.
 
