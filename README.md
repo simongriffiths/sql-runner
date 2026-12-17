@@ -313,6 +313,7 @@ Every everyday command takes one argument: the key, exactly as `list` prints it.
 | `road-secrets get <key>` | Prints the password, for scripts |
 | `road-secrets copy <key>` | Puts the password on the clipboard, marked concealed so clipboard managers do not keep it |
 | `road-secrets check <key>` | Proves the stored password works |
+| `road-secrets generate` | Prints a new password. Stores nothing and changes nothing. |
 | `road-secrets delete <key> [--yes]` | Removes the entry. Changes nothing else. |
 | `road-secrets --version` | Shows the version, the commit it was built from and when |
 

@@ -10,6 +10,16 @@ import Testing
         #expect(h.store.items.isEmpty)
     }
 
+    @Test func generatePrintsOnePasswordAndTouchesNothing() throws {
+        let h = try Harness()
+        #expect(h.run("generate") == 0)
+        #expect(h.out.count == 1 && h.err.isEmpty)
+        #expect(h.out[0].range(of: #"^[A-Z][a-z]{3,7}\.[A-Z][a-z]{3,7}\.[0-9]{3}$"#, options: .regularExpression) != nil)
+        #expect(h.store.items.isEmpty && h.runner.calls.isEmpty && h.login.calls.isEmpty)
+        #expect(h.run("generate extra") == 2)
+        #expect(h.run("generate --all") == 2)
+    }
+
     @Test func listGetCopyDelete() throws {
         let h = try Harness()
         let key = try Key.parse("road/demo/dev/db/THROWAWAY")

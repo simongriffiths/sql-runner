@@ -1,6 +1,6 @@
 /// The version `road-secrets --version` reports. Keep `semver` in step with the spec's version.
 public enum Version {
-    public static let semver = "1.9.0"
+    public static let semver = "1.10.0"
 
     /// `road-secrets 1.9.0 (d5cb8ee, built 2026-11-28T23:20Z)`, or `(unknown commit, dev build)`
     /// when the binary was built without scripts/build-release.sh.

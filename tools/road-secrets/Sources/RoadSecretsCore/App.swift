@@ -91,6 +91,7 @@ public final class App {
           sync <key>              push the Keychain password into every copy
           get <key>               print the password or API key
           copy <key>              put it on the clipboard, marked concealed
+          generate                print a new password; stores and changes nothing
           check <key>             prove the stored password works
           delete <key> [--yes]    remove the entry
           version, --version      print the version, commit and build time
@@ -191,6 +192,11 @@ public final class App {
             let key = try oneKey(try Arguments(rest, flags: [], values: []))
             guard d.copyToClipboard(try password(key)) else { throw RoadError(.external, "could not write to the clipboard") }
             d.err("copied \(key)")
+        case "generate":
+            guard try Arguments(rest, flags: [], values: []).positionals.isEmpty else {
+                throw RoadError(.usage, "generate takes no arguments")
+            }
+            d.out(d.generator.generate())
         case "check":
             let a = try Arguments(rest, flags: [], values: ["project"])
             let key = try oneKey(a)
