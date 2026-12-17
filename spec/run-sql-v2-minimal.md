@@ -2,7 +2,7 @@
 
 **Version:** 0.6 (draft)
 **Date:** 2026-12-17
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026 and tagged `v2.0.2`. Version 0.6 adds query mode (Section 3.7) and the rule against connecting directly (Section 3.8). It is not built. Open questions are in Section 8.
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026 and tagged `v2.0.2`. Version 0.6 adds query mode (Section 3.7) and the rule against connecting directly (Section 3.8). It was built on 17 December 2026 and tagged `v2.1.0`. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -206,8 +206,10 @@ SQL
 - Any arguments after `--` are passed to the SQL as `&1`, `&2` and so on, as `sql @file args` does.
   Arguments can be seen by any user of the machine with `ps`, so they must never carry a secret.
   Secrets go in the SQL on standard input.
-- `--allow-errors` returns exit code 0 even when the output holds an error line. It is for callers
-  that check the output themselves.
+- `--allow-errors` sends `whenever sqlerror continue none` after the connect, so the caller's SQL carries on after an
+  error, and returns exit code 0 even when the output holds an error line. It is for callers that
+  check the output themselves. A refused connection, a failed connect or a wrong database still
+  fails.
 
 #### 3.7.2 One entry point
 
@@ -234,8 +236,13 @@ check apply however `query.sh` is started.
    - `whenever oserror` and `whenever sqlerror exit failure rollback`;
    - `@bin/sql/connect <saved connection>`, which disconnects, connects, checks `expect_db` with the
      rule in Section 3.6.3, and turns parallel DML off;
-   - `set define on`, so `&1` works and the session behaves as the direct calls it replaces did. A
-     caller that needs `&` taken literally runs `set define off` itself;
+   - `set define on verify off timing off`, so `&1` works and the session behaves as the direct
+     calls it replaces did. A caller that needs `&` taken literally runs `set define off` itself.
+     `verify off` matters: `connect.sql` leaves verify on, which would print each line that uses
+     `&1` as `old:` and `new:` lines in the caller's output;
+   - one `define 1 = "<argument>"` line for each argument, when the SQL comes from standard input.
+     With `--script`, the arguments follow the file name instead. An argument holding a double quote
+     or a new line is refused with exit code 2;
    - `prompt` with a marker line;
    - the caller's SQL;
    - `exit`.
@@ -250,7 +257,15 @@ There is no `session.sql`, no `compile_schema` and no `check_invalid`. Query mod
 small statements, not build steps.
 
 The failure rule reads the output. A data line that starts with `ORA-`, for example, fails the run.
-`--allow-errors` covers a caller that returns such text.
+`--allow-errors` covers a caller that returns such text. `query.sh` keeps its own copy of the rule
+for `awk`, because macOS `awk` does not support `\b`. The offline tests run both copies against the
+same lines.
+
+A SQL error makes SQLcl exit with code 2, the same code as a guard refusal. `query.sh` passes
+SQLcl's code on unchanged.
+
+SQLcl pads column values with spaces, even with `pagesize 0`, as the direct calls did. A caller that
+captures a value adds `set trimout on`.
 
 #### 3.7.4 Secrets
 

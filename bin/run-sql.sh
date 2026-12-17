@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if [[ "${1:-}" == "--query" ]]; then
+  shift
+  SQL_RUNNER_ENTRY=run-sql exec "$(dirname "$0")/sql/query.sh" "$@"
+fi
 set -euo pipefail
 
 # Configure tool locations relative to the project root.
@@ -17,6 +21,7 @@ fi
 usage() {
   cat >&2 <<'EOF'
 Usage: bin/run-sql.sh --env <name> --script <file.sql> [--log-level normal|debug]
+       bin/run-sql.sh --query (--env <name> | --connection <saved connection>) [--script <file.sql>] [--allow-errors] [-- <args>]
 
 Connection names are loaded from config/connections.conf by default.
 Override with SQL_RUNNER_CONFIG=/path/to/connections.conf.

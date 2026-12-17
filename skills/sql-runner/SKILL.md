@@ -73,6 +73,10 @@ The runner starts `sql /nolog`, runs `@bin/sql/session` and `@bin/sql/connect <s
 
 Every connect, the runner's first one and any in a driver, goes through `@bin/sql/connect <saved connection>`. It runs `bin/sql/guard.sh` first. The guard refuses a connection that is not in the connection map, and a protected one without `ALLOW_PROD_SQL=yes`. A refusal prints `[ERROR] GUARD REFUSED` and ends the session. A failed connect prints `[ERROR] CONNECT FAILED` and ends the session too. If the map holds `expect_db=<name>`, `connect` raises ORA-20992 unless the database name is that name, or ends with `_` and that name, ignoring case. For example, `expect_db=ADBDEMO02` matches `G04882E973A17CF_ADBDEMO02` but `expect_db=ADBDEMO` does not. Never connect with a bare `connect` command, which skips the guard.
 
+## Query mode
+
+To read a value into a shell script, or to run a short statement whose SQL holds a secret, use `bin/run-sql.sh --query --env <env>` with the SQL on standard input or in `--script <file>`. It goes through the same guard and `expect_db` check as a normal run. The caller's output goes to standard output unchanged; the connect lines go to standard error. It writes no log and no run history. Arguments after `--` reach the SQL as `&1`, `&2` and so on; never pass a secret as an argument, because `ps` shows it. An error line in the output fails the command. With `--allow-errors` the SQL carries on after an error and the command exits 0, but a failed connect or `expect_db` check still fails. Query mode is experimental.
+
 A driver looks like this:
 
 ```sql
@@ -87,6 +91,7 @@ Sessions start with `serveroutput off`. A script that prints with `dbms_output` 
 
 - Run SQL: `bin/run-sql.sh --env dev --script path/to/script.sql`
 - Debug SQLcl output: `bin/run-sql.sh --env dev --script path/to/script.sql --log-level debug`
+- Read a value: `value=$(bin/run-sql.sh --query --env dev --script path/to/query.sql -- <args>)`
 - Rebuild history: `bin/db-history-init.sh --rebuild`
 - Recent runs: `bin/db-history-recent.sh [env] [limit]`
 - Failures: `bin/db-history-failures.sh [term]`

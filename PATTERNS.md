@@ -18,9 +18,16 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 ### Connection guard inside a SQLcl session
 - **Slug:** sqlcl-connection-guard
 - **Summary:** Every connect in a session, including one a driver makes, goes through `@bin/sql/connect`. It first runs a shell guard through `host`, which allows only saved connections listed in the repository's connection map and refuses protected ones without `ALLOW_PROD_SQL=yes`. The guard writes a small SQL file that the session runs, so a refusal ends the session before the connect. `connect` then disconnects, connects, and checks that the database name is the map's `expect_db`, or ends with `_` and `expect_db`, ignoring case.
-- **Location:** `bin/sql/guard.sh`, `bin/sql/connect.sql`, `bin/sql/abort.sql`, `bin/sql/connected.sql`, `bin/run-sql.sh`, `test/run-db-tests.sh`
+- **Location:** `bin/sql/guard.sh`, `bin/sql/connect.sql`, `bin/sql/abort.sql`, `bin/sql/connected.sql`, `bin/sql/query.sh`, `bin/run-sql.sh`, `test/run-db-tests.sh`
 - **Status:** experimental
 - **Notes:** SQLcl runs a `host` command in the directory of the script that calls it, so the guard is started from SQLcl's `_PWD`, the project root. SQLcl expands `$NAME` from the environment in an `@` path, which is how `connect` finds the guard file for its run. SQLcl does not end the session after a failed connect, so `connect` presets a substitution variable to `bin/sql/abort` and a query that needs a session sets it to `bin/sql/connected`, then runs the file it names. Added in `v2.0.0`. In `v2.0.1` the database match became exact: `v2.0.0` accepted any database name that contained `expect_db`, so `ADBDEMO` passed on adbdemo02. Specified in `spec/run-sql-v2-minimal.md` Section 3.6.
+
+### Query mode for values and secrets
+- **Slug:** sqlcl-query-mode
+- **Summary:** `bin/run-sql.sh --query` runs SQL from standard input or a file and prints its output for the caller, so a shell script can read a value with `$(...)` without calling `sql -S -name` directly. It runs the connection guard in the shell before SQLcl starts, then connects through `@bin/sql/connect`, so the map, `ALLOW_PROD_SQL` and `expect_db` apply. A marker line splits the output: the connect lines go to standard error and the caller's output to standard output unchanged. It writes no log, no run history and no temporary file holding the SQL, its arguments or its output.
+- **Location:** `bin/sql/query.sh`, `bin/run-sql.sh`, `test/run-offline-tests.sh`, `test/run-db-tests.sh`, `README.md`
+- **Status:** experimental
+- **Notes:** The first lines of `run-sql.sh` hand over to `query.sh` before the run id or log exist. `query.sh` refuses to run unless `run-sql.sh` started it. Arguments after `--` reach the SQL as `&1` and so on: `@<file> <args>` for a script, `define` lines for standard input. They must never carry a secret, because `ps` shows them. An output line that matches the runner's failure rule fails the command unless `--allow-errors` is given. Specified in `spec/run-sql-v2-minimal.md` Section 3.7.
 
 ### INTENT block in each SQL script
 - **Slug:** sql-intent-block

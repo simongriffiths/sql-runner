@@ -117,17 +117,18 @@ grep -qx 'whenever sqlerror exit failure rollback' "${PROJECT_ROOT}/bin/sql/sess
 
 # An error whose number is a multiple of 256 used to exit 0 and be logged as SUCCESS. Any ORA-, PLS-
 # or SP2- line in the log must fail the run even when SQLcl exits 0.
-for ERROR_LINE in \
-  'ORA-01536: space quota exceeded for tablespace '"'"'DATA'"'"'' \
-  'PLS-00201: identifier '"'"'X'"'"' must be declared' \
-  'SP2-0310: unable to open file "missing.sql"' \
-  'SQL Error: ORA-00942: table or view does not exist' \
-  'SQL Error: PLS-00103: Encountered the symbol "END"' \
-  'SQL Error: SP2-0552: Bind variable "X" not declared.' \
-  'Unknown Command' \
-  'Unknown connection nosuch' \
-  '[ERROR] GUARD REFUSED nosuch: not in connections.conf' \
-  '[ERROR] CONNECT FAILED'; do
+ERROR_LINES=(
+  'ORA-01536: space quota exceeded for tablespace '"'"'DATA'"'"''
+  'PLS-00201: identifier '"'"'X'"'"' must be declared'
+  'SP2-0310: unable to open file "missing.sql"'
+  'SQL Error: ORA-00942: table or view does not exist'
+  'SQL Error: PLS-00103: Encountered the symbol "END"'
+  'SQL Error: SP2-0552: Bind variable "X" not declared.'
+  'Unknown Command'
+  'Unknown connection nosuch'
+  '[ERROR] GUARD REFUSED nosuch: not in connections.conf'
+  '[ERROR] CONNECT FAILED')
+for ERROR_LINE in "${ERROR_LINES[@]}"; do
   FAKE_SQLCL_ERROR="${WORK_DIR}/fake-sqlcl-error.sh"
   printf '%s\n' "${ERROR_LINE}" >"${WORK_DIR}/error-line.txt"
   cat >"${FAKE_SQLCL_ERROR}" <<SH
@@ -234,6 +235,107 @@ SQL_RUNNER_CONFIG="${WORK_DIR}/prod.conf" ALLOW_PROD_SQL=yes SQLCL_BIN="${FAKE_S
   "${PROJECT_ROOT}/bin/run-sql.sh" --env prod_tenancy --script examples/verify-connection.sql >"${WORK_DIR}/prod-run.out" 2>&1
 grep -q 'SQLCL_EXIT=0' "${WORK_DIR}/prod-run.out"
 
+# Query mode (spec Section 3.7), with a stub SQLcl that prints the text of each prompt line and a
+# CONNECTED line for the connect. STUB_EXIT sets its exit code.
+QUERY_STUB="${WORK_DIR}/fake-sqlcl-query.sh"
+cat >"${QUERY_STUB}" <<'SH'
+#!/usr/bin/env bash
+while IFS= read -r line; do
+  case "${line}" in
+    @bin/sql/connect\ *) echo "[INFO] CONNECTED STUB@DB" ;;
+    prompt\ *) echo "${line#prompt }" ;;
+  esac
+done
+exit "${STUB_EXIT:-0}"
+SH
+chmod +x "${QUERY_STUB}"
+printf 'dev = saved_dev\nprod = saved_prod\nexpect_db = STUBDB\n' >"${WORK_DIR}/query.conf"
+# Run query mode with SQL on standard input. Keep standard output and standard error apart.
+query() {
+  QUERY_EXIT=0
+  SQL_RUNNER_CONFIG="${WORK_DIR}/query.conf" SQLCL_BIN="${SQLCL_BIN_QUERY:-${QUERY_STUB}}" \
+    "${PROJECT_ROOT}/bin/run-sql.sh" --query "$@" >"${WORK_DIR}/q.out" 2>"${WORK_DIR}/q.err" || QUERY_EXIT=$?
+}
+
+# Started directly, query.sh is refused.
+set +e
+"${PROJECT_ROOT}/bin/sql/query.sh" --env dev </dev/null >"${WORK_DIR}/q.out" 2>&1
+DIRECT_EXIT=$?
+set -e
+[[ "${DIRECT_EXIT}" = "2" ]]
+grep -qx '\[ERROR\] use bin/run-sql.sh --query' "${WORK_DIR}/q.out"
+
+# A connection not in the map, and a protected one without ALLOW_PROD_SQL=yes, are refused before SQLcl starts.
+STARTED_STUB="${WORK_DIR}/fake-sqlcl-started.sh"
+printf '#!/usr/bin/env bash\ntouch "%s/started"\n' "${WORK_DIR}" >"${STARTED_STUB}"
+chmod +x "${STARTED_STUB}"
+SQLCL_BIN_QUERY="${STARTED_STUB}" query --connection nosuch </dev/null
+[[ "${QUERY_EXIT}" = "2" ]]
+grep -qx "\[ERROR\] GUARD REFUSED nosuch: not in ${WORK_DIR}/query.conf" "${WORK_DIR}/q.err"
+SQLCL_BIN_QUERY="${STARTED_STUB}" query --env prod </dev/null
+[[ "${QUERY_EXIT}" = "2" ]]
+grep -qx '\[ERROR\] GUARD REFUSED saved_prod: protected; set ALLOW_PROD_SQL=yes' "${WORK_DIR}/q.err"
+SQLCL_BIN_QUERY="${STARTED_STUB}" query --env nosuch </dev/null
+[[ "${QUERY_EXIT}" = "2" ]]
+[[ ! -e "${WORK_DIR}/started" ]]
+
+# The session text: settings, the guarded connect, &1 for SQL on standard input, the marker, the SQL, exit.
+INPUT_STUB="${WORK_DIR}/fake-sqlcl-input.sh"
+printf '#!/usr/bin/env bash\n{ echo "args=$*"; echo "cwd=$(pwd)"; cat; } >"%s/input.txt"\n' "${WORK_DIR}" >"${INPUT_STUB}"
+chmod +x "${INPUT_STUB}"
+printf 'select 1 from dual;\n' | SQLCL_BIN_QUERY="${INPUT_STUB}" query --env dev -- 'a b' two
+printf '%s\n' 'args=-S /nolog' "cwd=${PROJECT_ROOT}" 'whenever oserror exit failure' \
+  'whenever sqlerror exit failure rollback' '@bin/sql/connect saved_dev' 'set define on verify off timing off' \
+  'define 1 = "a b"' 'define 2 = "two"' 'prompt [SQL_RUNNER_QUERY_OUTPUT]' 'select 1 from dual;' '' 'exit' |
+  diff - "${WORK_DIR}/input.txt"
+SQLCL_BIN_QUERY="${INPUT_STUB}" query --env dev --script examples/verify-connection.sql -- x </dev/null
+grep -qxF "@\"${PROJECT_ROOT}/examples/verify-connection.sql\" \"x\"" "${WORK_DIR}/input.txt"
+# With --allow-errors the caller's SQL carries on after an error; the connect before it does not.
+SQLCL_BIN_QUERY="${INPUT_STUB}" query --env dev --allow-errors </dev/null
+sed -n '5,7p' "${WORK_DIR}/input.txt" | diff - <(printf '%s\n' '@bin/sql/connect saved_dev' \
+  'set define on verify off timing off' 'whenever sqlerror continue none')
+query --env dev -- 'say "hi"' </dev/null
+[[ "${QUERY_EXIT}" = "2" ]]
+
+# Output after the marker reaches standard output unchanged; lines before it go to standard error.
+printf 'prompt   two  spaces\nprompt second\n' | query --env dev
+[[ "${QUERY_EXIT}" = "0" ]]
+printf '%s\n' '  two  spaces' 'second' | diff - "${WORK_DIR}/q.out"
+grep -qx '\[INFO\] CONNECTED STUB@DB' "${WORK_DIR}/q.err"
+[[ "$(printf 'prompt value\n' | SQL_RUNNER_CONFIG="${WORK_DIR}/query.conf" SQLCL_BIN="${QUERY_STUB}" \
+  "${PROJECT_ROOT}/bin/run-sql.sh" --query --env dev 2>/dev/null)" = "value" ]]
+
+# Each failure line of Section 3.3 gives exit code 1 and the first error; --allow-errors gives 0.
+for ERROR_LINE in "${ERROR_LINES[@]}"; do
+  printf 'prompt ok\nprompt %s\nprompt ORA-99999: later\n' "${ERROR_LINE}" | query --env dev
+  [[ "${QUERY_EXIT}" = "1" ]]
+  grep -qxF "[ERROR] first error: ${ERROR_LINE}" "${WORK_DIR}/q.err"
+done
+printf 'prompt ORA-01536: data\n' | query --env dev --allow-errors
+[[ "${QUERY_EXIT}" = "0" ]]
+grep -qx 'ORA-01536: data' "${WORK_DIR}/q.out"
+[[ -z "$(grep '^\[ERROR\]' "${WORK_DIR}/q.err")" ]]
+# SQLcl exiting non-zero fails the command, with or without --allow-errors.
+printf 'prompt fine\n' | STUB_EXIT=3 query --env dev --allow-errors
+[[ "${QUERY_EXIT}" = "3" ]]
+# If the marker never appears, the connect failed and the command fails.
+NO_MARKER_STUB="${WORK_DIR}/fake-sqlcl-no-marker.sh"
+printf '#!/usr/bin/env bash\ncat >/dev/null\necho "[INFO] GUARD OK saved_dev"\n' >"${NO_MARKER_STUB}"
+chmod +x "${NO_MARKER_STUB}"
+SQLCL_BIN_QUERY="${NO_MARKER_STUB}" query --env dev --allow-errors </dev/null
+[[ "${QUERY_EXIT}" = "1" ]]
+grep -qx '\[ERROR\] first error: the session ended before the query ran' "${WORK_DIR}/q.err"
+
+# After a run whose SQL holds a secret, no file in the project, its tmp/ and logs/, or the test's own
+# folder holds it. The secret is made here so that this file does not hold it, and the output is
+# kept in a variable, not a file.
+SECRET="query_secret_$$_${RANDOM}${RANDOM}"
+SECRET_OUT="$(printf 'prompt %s\n' "${SECRET}" | SQL_RUNNER_CONFIG="${WORK_DIR}/query.conf" \
+  SQLCL_BIN="${QUERY_STUB}" "${PROJECT_ROOT}/bin/run-sql.sh" --query --env dev 2>/dev/null)"
+[[ "${SECRET_OUT}" = "${SECRET}" ]]
+[[ -z "$(grep -rlsF "${SECRET}" "${PROJECT_ROOT}" "${WORK_DIR}")" ]]
+[[ -z "$(find "${PROJECT_ROOT}/tmp" -name 'guard_query_*')" ]]
+
 # A script name with a space or other characters gives a run id of letters, digits and _ only.
 SPACED_SQL="${WORK_DIR}/my script-v2.sql"
 printf 'select 1 from dual;\n' >"${SPACED_SQL}"
@@ -255,7 +357,7 @@ chmod 644 "${INSTALL_TARGET}/bin/project-own.sh"
 for SQL_FILE in "${PROJECT_ROOT}/bin/sql/"*.sql; do
   [[ -f "${INSTALL_TARGET}/bin/sql/$(basename "${SQL_FILE}")" ]]
 done
-[[ -x "${INSTALL_TARGET}/bin/sql/guard.sh" ]]
+[[ -x "${INSTALL_TARGET}/bin/sql/guard.sh" && -x "${INSTALL_TARGET}/bin/sql/query.sh" ]]
 [[ -f "${INSTALL_TARGET}/bin/sql/abort.sql" && -f "${INSTALL_TARGET}/bin/sql/connected.sql" ]]
 [[ ! -e "${INSTALL_TARGET}/bin/install-road-secrets.sh" ]]
 [[ ! -x "${INSTALL_TARGET}/bin/project-own.sh" ]]

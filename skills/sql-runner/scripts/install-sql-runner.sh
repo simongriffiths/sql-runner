@@ -66,8 +66,8 @@ copy_from_root() {
     chmod +x "${TARGET_DIR}/bin/${name}"
   done
   mkdir -p "${TARGET_DIR}/bin/sql"
-  cp "${source_root}/bin/sql/"*.sql "${source_root}/bin/sql/guard.sh" "${TARGET_DIR}/bin/sql/"
-  chmod +x "${TARGET_DIR}/bin/sql/guard.sh"
+  cp "${source_root}/bin/sql/"*.sql "${source_root}/bin/sql/guard.sh" "${source_root}/bin/sql/query.sh" "${TARGET_DIR}/bin/sql/"
+  chmod +x "${TARGET_DIR}/bin/sql/guard.sh" "${TARGET_DIR}/bin/sql/query.sh"
 
   local file
   for file in config/connections.conf.example docs/publishing-checklist.md; do

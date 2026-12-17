@@ -153,6 +153,49 @@ The runner never exits with `sql.sqlcode`: an exit code keeps only its low 8 bit
 divisible by 256 (ORA-01536) would exit 0. On failure the console shows the failed step (the last
 `BEGIN` with no `END`), the first error line and the log path.
 
+## Query mode
+
+`bin/run-sql.sh --query` runs SQL and prints its output for the caller, through the same connection
+guard and `expect_db` check as a normal run. Use it in place of a direct `sql -S -name <connection>`
+call when a shell script needs a value, or when the SQL holds a secret that must not be logged.
+
+```bash
+token=$(bin/run-sql.sh --query --env dev <<'SQL'
+set heading off feedback off pagesize 0
+select road_auth_api.mint_token('alice') from dual;
+SQL
+)
+```
+
+```bash
+bin/run-sql.sh --query (--env <name> | --connection <saved connection>) [--script <file.sql>] [--allow-errors] [-- <args>]
+```
+
+- `--connection` names a saved connection directly. It must still be in the map.
+- The SQL comes from standard input, or from `--script <file>`.
+- Arguments after `--` reach the SQL as `&1`, `&2` and so on. For a script they are passed as
+  `@<file> <args>`; for standard input they are set with `define 1 = "<arg>"` lines before the SQL.
+  An argument cannot hold a double quote or a new line. Anyone on the machine can see arguments with
+  `ps`, so never pass a secret as an argument. Put it in the SQL on standard input.
+- `--allow-errors` is for callers that check the output themselves. After the connect it sets
+  `whenever sqlerror continue none`, so the SQL carries on after an error, and the command exits 0
+  even when the output has an error line. A failed connect or `expect_db` check still fails.
+
+The guard runs in the shell first; a refusal prints `[ERROR] GUARD REFUSED` on standard error and
+exits with code 2 before SQLcl starts. The session runs `@bin/sql/connect`, then
+`set define on verify off timing off`, then a marker line, then the SQL. Lines before the marker,
+from `connect`, go to standard error. Lines after it go to standard output unchanged, so the SQL's
+own `set` commands decide the format. A line that matches the failure rule of a normal run fails the
+command and prints `[ERROR] first error: <line>` on standard error, even when it is data. If the
+marker never appears, the connect or the database check failed, and the command fails.
+
+Query mode writes no log, no run history and no temporary file holding the SQL, its arguments or
+its output. The only file is the guard's `tmp/guard_query_<pid>.sql`, which holds the connection name
+and the expected database and is removed when the command ends. There is no `session`,
+`compile_schema` or `check_invalid`: query mode is for queries and short statements, not build steps.
+
+The code is in `bin/sql/query.sh`. It refuses to run unless `bin/run-sql.sh --query` started it.
+
 ## SQL files in `bin/sql/`
 
 Each file runs on its own (`sql -name <saved connection> @bin/sql/<file> <args>`) and can be included
@@ -171,7 +214,7 @@ from any script with `@bin/sql/<file>`.
 | `check_empty` | Raises ORA-20993 if the schema holds any object |
 
 `guard.sh <saved connection>` is a shell script beside them. `connect` runs it before connecting.
-It must stay executable.
+`query.sh` runs query mode. Both must stay executable.
 
 `make db-test` tests these files in the saved connection `sql_runner_dev`.
 

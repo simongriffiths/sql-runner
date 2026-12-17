@@ -98,6 +98,55 @@ check "the name after the last underscore exits with success" '^EXIT=0$'
 run_driver "${MAPS}/prefix-db.conf" "@bin/sql/connect ${CONN}"
 check "only part of the name after the underscore raises ORA-20992" '^ORA-20992: Connected to .*, expected ROADKIT'
 
+# Query mode (spec Section 3.7). Run SQL text on standard input through bin/run-sql.sh --query with
+# a map and arguments, and keep standard output, standard error and the exit code.
+run_query() {
+  local rc=0
+  printf '%s\n' "$2" | SQL_RUNNER_CONFIG="$1" bin/run-sql.sh --query --env dbtest "${@:3}" >"${OUT}" 2>&1 || rc=$?
+  echo "EXIT=${rc}" >>"${OUT}"
+}
+QUERY_FORMAT="set heading off feedback off pagesize 0"
+
+QUERY_VALUE="$(printf '%s\n' "${QUERY_FORMAT}" "select 'VALUE=' || user from dual;" |
+  SQL_RUNNER_CONFIG="${MAPS}/part-db.conf" bin/run-sql.sh --query --env dbtest 2>/dev/null || true)"
+printf '%s\n' "${QUERY_VALUE}" >"${OUT}"
+check "a query returns a real value to the caller" '^VALUE=SQL_RUNNER_DEV *$'
+check "a query returns only the caller's output" '^\[INFO\]' !
+
+run_query "${MAPS}/wrong-db.conf" "prompt CALLER_RAN"
+check "query mode with a wrong expect_db raises ORA-20992" '^ORA-20992: Connected to .*, expected nosuchdb'
+check "query mode with a wrong expect_db does not run the caller's SQL" '^CALLER_RAN$' !
+check "query mode with a wrong expect_db exits non-zero" '^EXIT=[1-9]'
+
+run_query "${MAPS}/part-db.conf" "${QUERY_FORMAT}
+select 'ARGS=&1|&2' from dual;" -- 'one two' three
+check "arguments after -- reach SQL on standard input as &1 and &2" '^ARGS=one two\|three *$'
+printf '%s\n' "${QUERY_FORMAT}" "select 'SCRIPT_ARG=&1' from dual;" >"${MAPS}/query.sql"
+run_query "${MAPS}/part-db.conf" "" --script "${MAPS}/query.sql" -- hello
+check "arguments after -- reach a --script file as &1" '^SCRIPT_ARG=hello *$'
+
+run_query "${MAPS}/part-db.conf" "select * from srt_nosuch;"
+check "a SQL error in query mode prints the first error" '^\[ERROR\] first error: SQL Error: ORA-00942'
+check "a SQL error in query mode exits non-zero" '^EXIT=[1-9]'
+
+run_query "${MAPS}/part-db.conf" "select * from srt_nosuch;
+prompt AFTER" --allow-errors
+check "with --allow-errors the SQL error is printed" '^SQL Error: ORA-00942'
+check "with --allow-errors the SQL carries on after the error" '^AFTER$'
+check "with --allow-errors a SQL error exits 0" '^EXIT=0$'
+run_query "${MAPS}/wrong-db.conf" "prompt CALLER_RAN" --allow-errors
+check "with --allow-errors a wrong expect_db does not run the caller's SQL" '^CALLER_RAN$' !
+check "with --allow-errors a wrong expect_db exits non-zero" '^EXIT=[1-9]'
+
+# The secret is made here, so this file does not hold it, and the output stays in a variable.
+SECRET="query_secret_$$_${RANDOM}${RANDOM}"
+SECRET_OUT="$(printf '%s\n' "${QUERY_FORMAT}" "select '${SECRET}' from dual;" |
+  SQL_RUNNER_CONFIG="${MAPS}/part-db.conf" bin/run-sql.sh --query --env dbtest 2>/dev/null || true)"
+grep -rlsF "${SECRET}" . "${MAPS}" "${HOME}/.dbtools" >"${OUT}" || true
+[[ "${SECRET_OUT}" = "${SECRET}"* ]] || echo "SECRET NOT RETURNED" >>"${OUT}"
+find tmp -name 'guard_query_*' >>"${OUT}"
+check "the secret is returned and no file in the project, tmp/, logs/ or SQLcl's folder holds it" '.' !
+
 run log BEGIN step_one
 check "log prints date, time, BEGIN and name" '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} BEGIN step_one$'
 
