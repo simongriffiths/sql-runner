@@ -1,8 +1,8 @@
 # run-sql v2: minimal specification
 
-**Version:** 0.5 (draft)
+**Version:** 0.6 (draft)
 **Date:** 2026-12-17
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026. Open questions are in Section 8.
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026 and tagged `v2.0.2`. Version 0.6 adds query mode (Section 3.7) and the rule against connecting directly (Section 3.8). It is not built. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -38,6 +38,7 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
 
 | `abort.sql`, `connected.sql` | from `connect.sql` | `abort.sql` prints `[ERROR] CONNECT FAILED` and runs `exit failure`. `connected.sql` does nothing (Section 3.6.2). |
+| `query.sh` | `bin/run-sql.sh --query ...` only | Runs query mode (Section 3.7). Refuses to run unless `run-sql.sh` started it. |
 | `guard.sh` | `host bin/sql/guard.sh <saved connection>`, from `connect.sql` | Decides whether the connection may be used (Section 3.6.1). It writes a one-line SQL file that `connect.sql` then runs. |
 
 Each SQL file is under 20 lines, except `connect.sql` at 22 and `check_invalid.sql` at 39. `check_invalid.sql` needs `@bin/sql/session` first, because the session declares `:invalid_before`; run alone it prints SP2-0552. `guard.sh` is a 39-line shell script because the guard must run before any database is connected.
@@ -182,6 +183,105 @@ without `expect_db` gets no check, and the guard prints `[WARN] no expect_db in 
 `expect_db` belongs to the map, because a map lists the connections of one database. A repository
 with two databases, such as ai-live-hub, keeps a map for each one.
 
+### 3.7 Query mode
+
+`bin/run-sql.sh --query` runs SQL and returns its output to the caller, with the same connection
+guard as a normal run. It replaces direct `sql -S -name <connection>` calls in shell scripts. Those
+calls skip the guard and the database check. Callers use them because they need the output as a
+value, or because the SQL holds a secret that must not be logged.
+
+```bash
+token=$(bin/run-sql.sh --query --env dev <<'SQL'
+set heading off feedback off pagesize 0
+select road_auth_api.mint_token('alice') from dual;
+SQL
+)
+```
+
+#### 3.7.1 Arguments
+
+- `--env <name>` selects the connection from the map, as a normal run does. `--connection <saved
+  connection>` names a saved connection directly. It must still appear in the map.
+- The SQL comes from standard input, or from `--script <file>`.
+- Any arguments after `--` are passed to the SQL as `&1`, `&2` and so on, as `sql @file args` does.
+  Arguments can be seen by any user of the machine with `ps`, so they must never carry a secret.
+  Secrets go in the SQL on standard input.
+- `--allow-errors` returns exit code 0 even when the output holds an error line. It is for callers
+  that check the output themselves.
+
+#### 3.7.2 One entry point
+
+The code is in `bin/sql/query.sh`. The first lines of `bin/run-sql.sh` hand over to it before
+anything else runs, including the run id and the log file:
+
+```bash
+if [[ "${1:-}" == "--query" ]]; then
+  shift
+  SQL_RUNNER_ENTRY=run-sql exec "$(dirname "$0")/sql/query.sh" "$@"
+fi
+```
+
+`query.sh` refuses to run, with `[ERROR] use bin/run-sql.sh --query` and exit code 2, unless
+`SQL_RUNNER_ENTRY` is `run-sql`. This steers people and agents to the documented command. It does
+not stop a caller that sets the variable itself, and it does not need to: the guard and the database
+check apply however `query.sh` is started.
+
+#### 3.7.3 What it does
+
+1. Runs `bin/sql/guard.sh` in the shell, before SQLcl starts. A refusal prints the guard's
+   `[ERROR] GUARD REFUSED` line on standard error and exits with code 2. No session is opened.
+2. Starts `sql -S /nolog` and sends, through a pipe:
+   - `whenever oserror` and `whenever sqlerror exit failure rollback`;
+   - `@bin/sql/connect <saved connection>`, which disconnects, connects, checks `expect_db` with the
+     rule in Section 3.6.3, and turns parallel DML off;
+   - `set define on`, so `&1` works and the session behaves as the direct calls it replaces did. A
+     caller that needs `&` taken literally runs `set define off` itself;
+   - `prompt` with a marker line;
+   - the caller's SQL;
+   - `exit`.
+3. Passes the output through a small `awk` filter. Lines before the marker go to standard error.
+   Lines after it go to standard output unchanged, so the caller's own `set` commands decide the
+   format. The filter notes the first line that matches the failure rule of Section 3.3.
+4. Exits non-zero if SQLcl exits non-zero, or if an error line was seen and `--allow-errors` was not
+   given, and prints `[ERROR] first error: <line>` on standard error. If the marker never appears,
+   the connect or the database check failed, and the command exits non-zero.
+
+There is no `session.sql`, no `compile_schema` and no `check_invalid`. Query mode runs queries and
+small statements, not build steps.
+
+The failure rule reads the output. A data line that starts with `ORA-`, for example, fails the run.
+`--allow-errors` covers a caller that returns such text.
+
+#### 3.7.4 Secrets
+
+Callers rely on this section to pass keys and passwords.
+
+- Query mode writes no log file and no run history.
+- It writes no temporary file holding the SQL, its arguments or its output. The SQL and the output
+  pass through pipes only.
+- It prints nothing on the terminal except the caller's own output and the lines before the marker,
+  which come from `connect.sql` and hold no SQL.
+- The only file written is the guard's `tmp/guard_<run id>.sql`, which holds the connection name
+  and the expected database, and is deleted when the command ends.
+- SQLcl echo stays off, so the SQL text is not printed.
+
+#### 3.7.5 Out of scope
+
+Scripts that save a wallet or write the connection map with `sql /nolog` and `set cloudconfig`, and
+ADMIN scripts that create schemas, keep calling SQLcl directly.
+
+### 3.8 Rule: connect only through the runner
+
+Agents and scripts connect to a ROAD database only through `bin/run-sql.sh`: a normal run for a
+script that changes the database, `--query` for anything that reads a value or runs a short
+statement. This includes ad-hoc reads during development. Direct `sql -name`, `sql user/password@`
+and `connect` calls are not used, except for the cases in Section 3.7.5.
+
+When query mode is tagged, this rule is added to:
+
+- `road-atlas/AGENTS.md`, which every agent reads before working in any ROAD repository;
+- `skills/sql-runner/SKILL.md`, the agent skill installed with the runner.
+
 ## 4. Conventions for scripts
 
 These need no runner code.
@@ -270,6 +370,21 @@ Tests for the connection guard (Section 3.6):
 - In `sql_runner_dev`: a driver that connects to a refused name ends before the connect, a wrong
   `expect_db` raises `ORA-20992`, and a matching part of the database name passes.
 
+Tests for query mode (Section 3.7), offline with a stub SQLcl:
+
+- `query.sh` started directly is refused with exit code 2.
+- A connection not in the map, and a protected one without `ALLOW_PROD_SQL=yes`, are refused before
+  SQLcl starts.
+- Output after the marker reaches standard output unchanged, and lines before it go to standard
+  error.
+- An error line gives a non-zero exit code and the first error on standard error. `--allow-errors`
+  gives 0.
+- After a run whose SQL holds a marker secret, no file under the project, `tmp/` or the logs folder
+  contains it.
+
+In `sql_runner_dev`: a query returns a real value; a wrong `expect_db` is refused before the
+caller's SQL runs; `&1` reaches the SQL.
+
 ## 6. Size
 
 Ten SQL files and `guard.sh` in `bin/sql/`, 136 lines in all. About 30 lines change in
@@ -279,7 +394,7 @@ Ten SQL files and `guard.sh` in `bin/sql/`, 136 lines in all. About 30 lines cha
 
 The five-field header, warn and require modes, the step script, substitution variables, the lint
 and convert tools, and changes to the history schema are dropped. Installing the runner once
-instead of copying it, a read mode for ad-hoc queries, and dropping the `GIT_DIRTY` record remain
+instead of copying it, and dropping the `GIT_DIRTY` record remain
 separate decisions.
 
 ## 8. Open questions and spikes
