@@ -1,8 +1,8 @@
 # run-sql v2: minimal specification
 
-**Version:** 0.4 (draft)
-**Date:** 2026-12-16
-**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Open questions are in Section 8.
+**Version:** 0.5 (draft)
+**Date:** 2026-12-17
+**Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2) and is not built. Open questions are in Section 8.
 
 ## 1. Purpose
 
@@ -28,11 +28,11 @@ parameters switch `set define on` around the lines that use `&1`, and switch it 
 
 | File | Called as | What it does |
 |---|---|---|
-| `session.sql` | `@bin/sql/session` | Sets `whenever oserror` and `whenever sqlerror exit failure rollback`, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on`. |
+| `session.sql` | `@bin/sql/session` | Sets `whenever oserror` and `whenever sqlerror exit failure rollback`, `feedback on`, `timing on`, `serveroutput off`, `define off`, `sqlblanklines on`. Declares the bind variable `invalid_before`, `varchar2(4000)`. |
 | `connect.sql` | `@bin/sql/connect <saved connection>` | Runs the connection guard (Section 3.6), disconnects, runs `connect -name <saved connection>`, checks the database reached (Section 3.6), then runs `alter session disable parallel dml` and prints `[INFO] CONNECTED <user>@<database>`. |
 | `log.sql` | `@bin/sql/log BEGIN <name>` | Prints `<date and time> BEGIN <name>` (or `END`) with a host `echo`. It makes no database call. |
 | `compile_schema.sql` | `@bin/sql/compile_schema` | If any object in `USER_OBJECTS` is invalid, runs `dbms_utility.compile_schema(user, compile_all => false)`. Otherwise does nothing. |
-| `check_invalid.sql` | `@bin/sql/check_invalid` | If any object is invalid, prints each one with its `USER_ERRORS` rows and raises `ORA-20990`. |
+| `check_invalid.sql` | `@bin/sql/check_invalid WARN` or `FAIL` | Prints each invalid object with its `USER_ERRORS` rows. `WARN` prints `[WARN] INVALID BEFORE RUN <type> <name>`, saves the names in `:invalid_before` and does not fail. `FAIL` prints `[ERROR] INVALID <type> <name>`, adds `(already invalid before the run)` for a name saved by `WARN`, and raises `ORA-20990` if any object is invalid. |
 | `check_object.sql` | `@bin/sql/check_object <TYPE> <NAME>` | Raises `ORA-20991` if the object does not exist or is invalid. `TYPE` with a space, such as `PACKAGE BODY`, is quoted. |
 | `check_target.sql` | `@bin/sql/check_target <USER> [<DATABASE>]` | Raises `ORA-20992` if the session's user is not the one given, or the database name does not match the one given (Section 3.6.3). |
 | `check_empty.sql` | `@bin/sql/check_empty` | Raises `ORA-20993` if the schema holds any object. Used before a build from empty. |
@@ -68,14 +68,26 @@ The runner starts `sql /nolog` in the project root and sends:
 ```sql
 @bin/sql/session
 @bin/sql/connect <saved connection>
+@bin/sql/compile_schema
+@bin/sql/check_invalid WARN
 @<script>
 @bin/sql/compile_schema
-@bin/sql/check_invalid
+@bin/sql/check_invalid FAIL
 exit success
 ```
 
-The last two lines replace the `USER_ERRORS` query. An object left invalid by any run fails every
-later run in that schema until someone fixes it.
+The two lines before the script recompile the schema and report any object that is still invalid.
+An invalid object can be the reason a script fails, so the log shows it before the script's own
+output. The report does not fail the run, so a script that fixes an invalid object can run and
+succeed.
+
+The two lines after the script fail the run if any object is invalid, including one that was
+invalid before the run. The failure lines mark those objects `(already invalid before the run)`,
+so a reader can tell an object this run broke from one that was already broken.
+
+`:invalid_before` holds about 100 names. Past that, some objects lose the mark, and the run still
+fails. A driver that connects to another schema compares against the first schema's names, which
+affects only the mark.
 
 ### 3.3 Outcome
 
@@ -245,7 +257,8 @@ configuration, a PL/SQL block writes the calls with `dbms_output`, the script sp
 Each file in `bin/sql/` has its own test, run in `sql_runner_dev` on roadkitdb, that calls it alone
 with `sql -name sql_runner_dev @bin/sql/<file>` and checks what it prints or raises. The tests
 drop every object they create. `compile_schema` and `check_invalid` are tested with a package body
-that does not compile and with a dependent package invalidated by a table change.
+that does not compile and with a dependent package invalidated by a table change. A run that
+starts with an invalid object shows the `WARN` line and the mark. A run that fixes it succeeds.
 
 `make test` stays offline and covers the shell: the session text of Section 3.2, each failure line
 of Section 3.3, and the console lines of Section 3.4 with and without `BEGIN` lines.
@@ -295,8 +308,8 @@ separate decisions.
 4. **Paths with spaces.** The runner passes `@<script>` to SQLcl unquoted, so a script whose path
    contains a space fails with SP2-0310. This was true before version 0.4.
 5. Should `check_invalid` at the end of every run fail a schema that already held invalid objects
-   before the run? Section 3.2 says yes, so that they get fixed. On 16 December, seven dev schemas
-   held none.
+   before the run? Decided 17 December: yes. Version 0.5 also reports them before the run and marks
+   them in the failure lines (Section 3.2).
 
 ## 9. Requests from ai-live-hub, 16 December 2026
 
