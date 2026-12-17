@@ -1,9 +1,9 @@
 # road-secrets Specification
 
-**Version:** 1.9 (draft)
-**Date:** 2026-11-28
+**Version:** 1.10 (draft)
+**Date:** 2026-12-17
 **Repository:** `sql-runner`
-**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.9 is built. Open questions are in Section 16.
+**Status:** Ready for build. Spikes S1 to S3 are done (Section 12). Version 1.9 is built. Version 1.10 is not yet built. Open questions are in Section 16.
 
 ---
 
@@ -237,6 +237,7 @@ Every everyday command (`set`, `sync`, `get`, `copy`, `check` and `delete`) take
 | `sync <key>` | Push the Keychain password into every copy: SQLcl for `db`, `config/local.env` for `principal`. Nothing for `apikey`. |
 | `get <key>` | Print the password to standard output |
 | `copy <key>` | Put the password on the clipboard |
+| `generate` | Print a new password. Stores nothing and changes nothing. |
 | `check <key>` | Prove the stored password works. Nothing for `apikey`. |
 | `delete <key> [--yes]` | Remove the entry and any previous item |
 | `version`, `--version` | Print the version, the commit it was built from and the build time |
@@ -375,6 +376,14 @@ Prints the password or API key followed by a newline, and nothing else, to stand
 ### 7.8 `copy <key>`
 
 Puts the password or API key on the general pasteboard using `NSPasteboard`, as one item holding two types: the value as a plain string, and the empty marker type `org.nspasteboard.ConcealedType`. Clipboard managers that follow the nspasteboard.org convention then do not record or show the value. This applies to every kind. Prints `copied <key>` to standard error. It is useful only at the Mac itself, or from a device sharing its clipboard through the same Apple ID.
+
+### 7.8a `generate`
+
+Prints one new password in the format of Section 6.1, followed by a newline, and nothing else, to standard output. It takes no arguments and exits 0. Any argument is a usage error (exit 2).
+
+`generate` stores nothing and changes nothing. It does not use the Keychain, road-atlas, SQLcl or any database, so it works over SSH and with no Keychain available. It is for passwords that are set by other means, such as by hand or by a script. Each run prints a different password.
+
+Because the tool is not told which user the password is for, it cannot apply Section 6.1's rule against a password that contains the user name. With random words, a clash is unlikely, and Autonomous Database rejects such a password when it is set.
 
 ### 7.9 `check <key>`
 
@@ -558,7 +567,7 @@ The spikes were run on 2026-11-23. The full results are in `docs/journal/2026-11
 
 ## 13. Tests
 
-- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing, the concealed marker on `copy`, and the `list` format for every kind (Section 7.2). For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
+- **Unit tests (`swift test`):** key parsing and validation, `add`'s argument validation, `add` on an existing key, `set` on a missing key, project-folder derivation, the rejection of lowercase names, the `prod` refusal, ADMIN key naming, database-name derivation, the production guard against a fixture `environments.conf` and `databases.conf` (including a missing file), login-user parsing of `USER[SCHEMA]`, Keychain attribute mapping, password generation (run 10,000 generations and check length, character classes, the three-digit number and the user-name rule), `generate` (prints exactly one line, which matches `Adjective.Noun.nnn`, exits 0, and exits 2 when given an argument), word-list validation (letters only, 4 to 8 letters, no duplicates), `config/local.env` rewriting against fixtures (line present, line absent, commented `ROAD_TEST_USERNAME`, other principal) and output scrubbing, the concealed marker on `copy`, and the `list` format for every kind (Section 7.2). For `apikey`: import from standard input, empty standard input (exit 2), removal of exactly one trailing newline, `--note` stored and the value never in metadata, `env` `prod` allowed for `apikey` but still refused for `db` and `principal`, `set` replacing the value, `check` and `sync` as no-ops that exit 0, and the value scrubbed from output.
 - **Integration checklist (manual, recorded in `docs/journal/`):**
   1. `init` succeeds, and a second `init` succeeds too. Neither leaves an item behind.
   2. `add` roadkitdb's ADMIN, piping its current password on standard input. Rotate it with `set <key>`, then run `check`. All succeed.
@@ -613,6 +622,10 @@ These are not part of the build.
 3. **Open item for road-kit, not this tool.** road-kit's `bin/get-test-token.sh` puts the password in curl's `-d` argument, which `ps` can show while curl runs. road-kit should send the body on standard input instead, with `--data @-`. This tool's own `check` uses `URLSession` and is not affected (Section 7.9).
 
 ---
+
+## Changes in 1.10
+
+- New command `generate`: prints one new password in the Section 6.1 format and does nothing else. No Keychain, database or road-atlas is involved (Section 7.8a).
 
 ## Changes in 1.9
 
