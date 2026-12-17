@@ -9,7 +9,7 @@ Use this skill for Oracle Database project work that should run SQL through the 
 
 ## Core Rule
 
-Do not run project SQL directly with `sql` when `bin/run-sql.sh` is available. Do not run another project's SQL with the central `sql-runner` checkout. Install or update `sql-runner` into the target project, change to that project root, then use the project-local runner:
+Connect to a database only through `bin/run-sql.sh`: a normal run for a script that changes the database, and `bin/run-sql.sh --query` for anything that reads a value or runs a short statement, including ad-hoc reads. Do not call `sql -name`, `sql user/password@...` or `connect` directly. The exceptions are saving a wallet or writing the connection map with `sql /nolog`, and ADMIN scripts that create schemas. Do not run another project's SQL with the central `sql-runner` checkout. Install or update `sql-runner` into the target project, change to that project root, then use the project-local runner:
 
 ```bash
 cd <project-root>
