@@ -1,4 +1,4 @@
-An auditable SQLcl runner for Oracle projects: every run is logged and indexed into a searchable SQLite history. The current release is tag `v2.0.1`. It is upstream of the copies installed in other repos as `skills/sql-runner`.
+An auditable SQLcl runner for Oracle projects: every run is logged and indexed into a searchable SQLite history. The current release is tag `v2.0.2`. It is upstream of the copies installed in other repos as `skills/sql-runner`.
 
 The rules for this file are in `road-atlas/patterns/SPEC.md`. Check it with
 `../road-atlas/bin/check-patterns.sh .`
@@ -13,7 +13,7 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 - **Summary:** `run-sql.sh` runs one SQL script in one `sql /nolog` session, through a saved SQLcl connection chosen by a logical environment name, so no password appears in the repo or on the command line. The session is built from small files in `bin/sql/`. It stops on the first SQL or OS error with a rollback and exits with failure (never `sql.sqlcode`, whose low 8 bits can be 0). It fails any run whose log has an `ORA-`, `PLS-`, `SP2-`, `Unknown connection` or `Unknown Command` line, and any run that leaves an invalid object. Before the script it reports objects that are already invalid, without failing, and marks them if they are still invalid at the end. The log records the script hash, git commit and whether the working tree was dirty.
 - **Location:** `bin/run-sql.sh`, `bin/sql/session.sql`, `bin/sql/connect.sql`, `bin/sql/check_invalid.sql`, `config/connections.conf.example`, `examples/verify-connection.sql`, `README.md`
 - **Status:** in-use
-- **Notes:** An environment named `prod` or `prod_*`, or any environment in a map that holds `protected=yes`, also needs `ALLOW_PROD_SQL=yes`. Every connect goes through the connection guard (`sqlcl-connection-guard`). The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. road-kit has v2 from before the `v2.0.0` tag, without the connection guard. The others have v1. ai-live-hub plans to pin `v2.0.1`. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
+- **Notes:** An environment named `prod` or `prod_*`, or any environment in a map that holds `protected=yes`, also needs `ALLOW_PROD_SQL=yes`. Every connect goes through the connection guard (`sqlcl-connection-guard`). The log file is the source of truth; the SQLite history (`sqlite-run-history`) is built from it. Installed copies live in road-kit, road-cal, road-blogger and quorate. road-kit has `v2.0.2` and ai-live-hub has `v2.0.1`. road-cal, road-blogger and quorate have v1. aida runs an older fork in its own `bin/` (road-atlas ledger L-02).
 
 ### Connection guard inside a SQLcl session
 - **Slug:** sqlcl-connection-guard
