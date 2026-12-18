@@ -3,7 +3,7 @@
 **Version:** 2.0 (draft)
 **Date:** 2026-12-18
 **Repository:** `sql-runner`
-**Status:** Not yet built. Version 1.10 is built. Spikes S1 to S3 are done (Section 12). Open questions are in Section 16.
+**Status:** Version 2.0 is built. Spikes S1 to S3 are done (Section 12). Open questions are in Section 16.
 
 ---
 

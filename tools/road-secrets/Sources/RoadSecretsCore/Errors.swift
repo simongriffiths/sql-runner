@@ -7,7 +7,8 @@ public enum ExitCode: Int32 {
     case notFound = 3
     case keychain = 4
     case external = 5
-    case refused = 6
+    /// road-atlas cannot be read when it is needed.
+    case atlas = 6
 }
 
 /// Every failure the tool reports. The message is printed after "road-secrets: ".

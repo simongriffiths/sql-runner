@@ -7,22 +7,12 @@ public struct Atlas: Equatable {
         public let status: String
     }
 
-    public struct Env: Equatable {
-        public let repo: String
-        public let environment: String
-        public let db: String
-        public let schema: String
-        public let connection: String
-    }
-
     public var databases: [Database] = []
-    public var envs: [Env] = []
     /// db name to ORDS host (scheme, no trailing slash), from `host` lines. "unknown" is dropped.
     public var hosts: [String: String] = [:]
 
-    public init(databases: [Database] = [], envs: [Env] = [], hosts: [String: String] = [:]) {
+    public init(databases: [Database] = [], hosts: [String: String] = [:]) {
         self.databases = databases
-        self.envs = envs
         self.hosts = hosts
     }
 
@@ -34,15 +24,14 @@ public struct Atlas: Equatable {
         return home.appendingPathComponent("Projects/road-atlas")
     }
 
-    /// Reads both files. Any failure is exit 6: every check that needs road-atlas fails closed.
+    /// Reads both files. Any failure is exit 6 (Section 7.11).
     public static func load(root: URL) throws -> Atlas {
         do {
             let databases = try String(contentsOf: root.appendingPathComponent("databases.conf"), encoding: .utf8)
             let environments = try String(contentsOf: root.appendingPathComponent("environments.conf"), encoding: .utf8)
             return parse(databases: databases, environments: environments)
         } catch {
-            throw RoadError(.refused,
-                "refused: road-atlas cannot be read at \(root.path) (set ROAD_ATLAS). The production guard fails closed.")
+            throw RoadError(.atlas, "road-atlas cannot be read at \(root.path) (set ROAD_ATLAS)")
         }
     }
 
@@ -51,19 +40,11 @@ public struct Atlas: Equatable {
         for fields in records(databases) where fields.first == "db" && fields.count >= 4 {
             atlas.databases.append(Database(name: fields[1], status: fields[3]))
         }
-        for fields in records(environments) {
-            switch fields.first {
-            case "env" where fields.count >= 6:
-                atlas.envs.append(Env(repo: fields[1], environment: fields[2], db: fields[3],
-                                      schema: fields[4], connection: fields[5]))
-            case "host" where fields.count >= 3:
-                if fields[2] != "unknown" && !fields[2].isEmpty {
-                    var host = fields[2]
-                    while host.hasSuffix("/") { host.removeLast() }
-                    atlas.hosts[fields[1]] = host
-                }
-            default:
-                break
+        for fields in records(environments) where fields.first == "host" && fields.count >= 3 {
+            if fields[2] != "unknown" && !fields[2].isEmpty {
+                var host = fields[2]
+                while host.hasSuffix("/") { host.removeLast() }
+                atlas.hosts[fields[1]] = host
             }
         }
         return atlas
@@ -82,14 +63,10 @@ public struct Atlas: Equatable {
         databases.contains { $0.name == name && $0.status == "active" }
     }
 
-    /// `<host>/ords` for the app's environment, if road-atlas records a host for its database.
-    public func ordsBase(app: String, env: String) -> String? {
-        guard let line = envs.first(where: { $0.repo == app && $0.environment == env }),
-              let host = hosts[line.db] else { return nil }
-        return "\(host)/ords"
+    /// `<host>/ords`, if road-atlas records a host for the database (Section 7.3).
+    public func ordsBase(db: String) -> String? {
+        hosts[db].map { "\($0)/ords" }
     }
-
-    var prodEnvs: [Env] { envs.filter { $0.environment == "prod" } }
 }
 
 /// The database name: the TNS name with its service suffix removed (spec Section 5.6).
@@ -110,30 +87,4 @@ public func databaseName(fromConnectString connect: String) -> String? {
         return String(name.dropLast(suffix.count))
     }
     return nil
-}
-
-/// Spec Section 5.7. `db` and `connections` are known only for `db` keys.
-public enum ProdGuard {
-    public static func check(key: Key, db: String?, connections: [String], atlas: Atlas) throws {
-        // API keys are the deliberate exception (spec Section 3, item 11).
-        if key.kind == .apikey { return }
-        if key.env == "prod" {
-            throw RoadError(.refused, "refused: \(key) is for environment prod")
-        }
-        guard key.kind == .db else { return }
-        for line in atlas.prodEnvs {
-            if key.isAdmin, let db, line.db == db {
-                throw RoadError(.refused,
-                    "refused: \(db) serves production (\(line.repo) prod), so its ADMIN password is never stored")
-            }
-            if line.schema.caseInsensitiveCompare(key.name) == .orderedSame {
-                throw RoadError(.refused,
-                    "refused: \(key.name) is the schema of \(line.repo) prod")
-            }
-            if let hit = connections.first(where: { $0.caseInsensitiveCompare(line.connection) == .orderedSame }) {
-                throw RoadError(.refused,
-                    "refused: connection \(hit) is the connection of \(line.repo) prod")
-            }
-        }
-    }
 }

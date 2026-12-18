@@ -3,61 +3,107 @@ import Testing
 @testable import RoadSecretsCore
 
 @Suite struct KeyTests {
-    @Test func parsesAValidKey() throws {
-        let key = try Key.parse("road/road-cal/dev/principal/ALICE")
-        #expect(key == Key(app: "road-cal", env: "dev", kind: .principal, name: "ALICE"))
-        #expect(key.service == "road/road-cal/dev/principal")
-        #expect(key.previousService == "road-previous/road-cal/dev/principal")
-        #expect(key.account == "ALICE")
-        #expect(key.label == "road-cal dev principal ALICE")
-        #expect(key.description == "road/road-cal/dev/principal/ALICE")
+    @Test func parsesTheThreeForms() throws {
+        let db = try Key.parse("db/roadkitdb/ROAD_DEPLOY")
+        #expect(db == Key.db("roadkitdb", "ROAD_DEPLOY"))
+        #expect(db.kind == .db && db.database == "roadkitdb")
+        #expect(db.service == "road-secrets/db/roadkitdb")
+        #expect(db.previousService == "road-secrets-previous/db/roadkitdb")
+        #expect(db.account == "ROAD_DEPLOY")
+        #expect(db.label == "ROAD_DEPLOY on roadkitdb")
+        #expect(db.description == "db/roadkitdb/ROAD_DEPLOY")
+
+        let app = try Key.parse("app/roadkitdb/road-kit/ADMIN")
+        #expect(app == Key.app("roadkitdb", "road-kit", "ADMIN"))
+        #expect(app.database == "roadkitdb" && app.app == "road-kit")
+        #expect(app.service == "road-secrets/app/roadkitdb/road-kit")
+        #expect(app.previousService == "road-secrets-previous/app/roadkitdb/road-kit")
+        #expect(app.account == "ADMIN")
+        #expect(app.label == "ADMIN for road-kit on roadkitdb")
+
+        let api = try Key.parse("apikey/shared/OPENAI")
+        #expect(api == Key.apikey("shared", "OPENAI"))
+        #expect(api.owner == "shared")
+        #expect(api.service == "road-secrets/apikey/shared")
+        #expect(api.previousService == "road-secrets-previous/apikey/shared")
+        #expect(api.label == "OPENAI API key for shared")
     }
 
     @Test(arguments: [
-        "road/road-cal/dev/db/alice",          // lowercase NAME is rejected, not converted
-        "road/Road-Cal/dev/db/ALICE",
-        "road/road_cal/dev/db/ALICE",
-        "road/road-cal/dev/table/ALICE",
-        "road/road-cal/dev/db",
-        "road/road-cal/dev/db/ALICE/extra",
-        "roads/road-cal/dev/db/ALICE",
-        "road//dev/db/ALICE",
-        "road/road-cal/dev/db/AL ICE",
+        "db/roadkitdb/road_deploy",          // lowercase USER is rejected, not converted
+        "app/roadkitdb/road-kit/admin",
+        "apikey/shared/openai",
+        "db/RoadkitDB/ROAD_DEPLOY",
+        "db/road_kit/ROAD_DEPLOY",
+        "app/roadkitdb/Road-Kit/ADMIN",
+        "apikey/Shared/OPENAI",
+        "db/roadkitdb",
+        "db/roadkitdb/x/ROAD_DEPLOY",
+        "app/roadkitdb/ADMIN",
+        "app/roadkitdb/road-kit/ADMIN/extra",
+        "apikey/shared/x/OPENAI",
+        "principal/roadkitdb/road-kit/ADMIN",
+        "table/roadkitdb/X",
+        "db//ROAD_DEPLOY",
+        "db/roadkitdb/AL ICE",
+        "road/road-kit/dev/principal/ADMIN",  // version 1: refused here, accepted only by list, get, copy, rename
+        "",
     ])
     func rejectsInvalidKeys(_ text: String) {
-        #expect(throws: RoadError.self) { try Key.parse(text) }
-        #expect((try? Key.parse(text)) == nil)
-        do { _ = try Key.parse(text) } catch let e as RoadError { #expect(e.code == .usage) } catch {}
-    }
-
-    @Test func acceptsNameSymbols() throws {
-        _ = try Key.parse("road/x/dev/db/A_B.C@D$E#F-1")
-    }
-
-    @Test func prodIsRefusedWithExit6() {
         do {
-            _ = try Key.parse("road/road-cal/prod/db/ALICE")
-            Issue.record("expected a refusal")
+            _ = try Key.parse(text)
+            Issue.record("expected \(text) to be rejected")
         } catch let e as RoadError {
-            #expect(e.code == .refused)
+            #expect(e.code == .usage)
         } catch {
             Issue.record("unexpected \(error)")
         }
     }
 
+    @Test func aVersion1KeyPointsToRename() {
+        do {
+            _ = try Key.parse("road/roadkitdb/dev/db/ROAD_DEPLOY")
+        } catch let e as RoadError {
+            #expect(e.message.contains("road-secrets rename road/roadkitdb/dev/db/ROAD_DEPLOY"))
+        } catch {}
+    }
+
+    @Test func acceptsNameSymbols() throws {
+        _ = try Key.parse("db/x/A_B.C@D$E#F-1")
+        _ = try Key.parse("app/x-1/y-2/A_B.C@D$E#F-1")
+    }
+
     @Test func rebuildsFromKeychainAttributes() {
-        let current = Key.from(service: "road/road-cal/dev/db", account: "ROAD_CAL_SCHEMA")
-        #expect(current?.key.description == "road/road-cal/dev/db/ROAD_CAL_SCHEMA")
+        let current = Key.from(service: "road-secrets/app/roadkitdb/road-kit", account: "ADMIN")
+        #expect(current?.key.description == "app/roadkitdb/road-kit/ADMIN")
         #expect(current?.previous == false)
-        let previous = Key.from(service: "road-previous/road-cal/dev/db", account: "ROAD_CAL_SCHEMA")
+        let previous = Key.from(service: "road-secrets-previous/db/roadkitdb", account: "ROAD_DEPLOY")
+        #expect(previous?.key.description == "db/roadkitdb/ROAD_DEPLOY")
         #expect(previous?.previous == true)
-        #expect(Key.from(service: "road-secrets/init-check", account: "road") == nil)
+        #expect(Key.from(service: "road-secrets-init-check", account: "road") == nil)
+        #expect(Key.from(service: "road/road-kit/dev/principal", account: "ADMIN") == nil)
         #expect(Key.from(service: "something-else", account: "X") == nil)
     }
 
+    @Test func recognisesVersion1KeysAndServices() throws {
+        let old = try #require(LegacyKey.parse("road/road-kit/dev/principal/ADMIN"))
+        #expect(old.service == "road/road-kit/dev/principal")
+        #expect(old.previousService == "road-previous/road-kit/dev/principal")
+        #expect(old.newKind == .app)
+        #expect(old.label == "road-kit dev principal ADMIN (old name: rename it)")
+        #expect(LegacyKey.parse("road/shared/prod/apikey/OPENAI")?.newKind == .apikey)
+        #expect(LegacyKey.parse("road/roadkitdb/dev/db/ROAD_DEPLOY")?.newKind == .db)
+        #expect(LegacyKey.parse("road/road-kit/dev/table/ADMIN") == nil)
+        #expect(LegacyKey.parse("road/road-kit/dev/principal/admin") == nil)
+        #expect(LegacyKey.parse("db/roadkitdb/ROAD_DEPLOY") == nil)
+        let found = LegacyKey.from(service: "road-previous/roadkitdb/dev/db", account: "ROAD_DEPLOY")
+        #expect(found?.key.description == "road/roadkitdb/dev/db/ROAD_DEPLOY" && found?.previous == true)
+        #expect(LegacyKey.from(service: "road-secrets/db/roadkitdb", account: "ROAD_DEPLOY") == nil)
+    }
+
     @Test func adminIsOnlyADbKey() throws {
-        #expect(try Key.parse("road/roadkitdb/dev/db/ADMIN").isAdmin)
-        #expect(!(try Key.parse("road/road-kit/dev/principal/ADMIN").isAdmin))
+        #expect(try Key.parse("db/roadkitdb/ADMIN").isAdmin)
+        #expect(!(try Key.parse("app/roadkitdb/road-kit/ADMIN").isAdmin))
     }
 }
 
@@ -130,14 +176,14 @@ import Testing
 @Suite struct AtlasTests {
     let atlas = Atlas.parse(databases: Harness.databases, environments: Harness.environments)
 
-    @Test func readsDatabasesEnvsAndHosts() {
+    @Test func readsDatabasesAndHosts() {
         #expect(atlas.isActiveDatabase("quoratedb"))
         #expect(atlas.isActiveDatabase("roadkitdb"))
         #expect(!atlas.isActiveDatabase("olddb"))
         #expect(!atlas.isActiveDatabase("nodb"))
-        #expect(atlas.envs.count == 2)
-        #expect(atlas.ordsBase(app: "road-kit", env: "dev") == "https://example-quoratedb.adb.uk-cardiff-1.oraclecloudapps.com/ords")
-        #expect(atlas.hosts["roadkitdb"] == nil)
+        #expect(atlas.ordsBase(db: "quoratedb") == "https://example-quoratedb.adb.uk-cardiff-1.oraclecloudapps.com/ords")
+        #expect(atlas.ordsBase(db: "roadkitdb") == nil)   // host unknown
+        #expect(atlas.ordsBase(db: "nodb") == nil)
     }
 
     @Test(arguments: [
@@ -154,33 +200,16 @@ import Testing
         #expect(databaseName(fromConnectString: connect) == nil)
     }
 
-    func refused(_ key: String, db: String?, connections: [String] = []) -> Bool {
+    @Test func missingAtlasIsExit6() throws {
+        let h = try Harness()
+        let root = h.root.appendingPathComponent("atlas")
+        #expect(try Atlas.load(root: root).isActiveDatabase("roadkitdb"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("environments.conf"))
         do {
-            try ProdGuard.check(key: try Key.parse(key), db: db, connections: connections, atlas: atlas)
-            return false
+            _ = try Atlas.load(root: root)
+            Issue.record("expected exit 6")
         } catch let e as RoadError {
-            return e.code == .refused
-        } catch {
-            return false
-        }
-    }
-
-    @Test func guardRefusesProductionTargets() {
-        #expect(refused("road/quoratedb/dev/db/ADMIN", db: "quoratedb"))
-        #expect(!refused("road/roadkitdb/dev/db/ADMIN", db: "roadkitdb"))
-        #expect(refused("road/road-blogger/dev/db/ROAD_BLOGGER_FREE_DEV", db: "quoratedb"))
-        #expect(refused("road/x/dev/db/SOMEONE", db: "quoratedb", connections: ["ROAD_BLOGGER_FREE_DEV"]))
-        #expect(!refused("road/road-kit/dev/db/ROAD_KIT_DEV", db: "quoratedb", connections: ["road_kit_dev"]))
-        // Principals are checked only by environment.
-        #expect(!refused("road/road-blogger/dev/principal/ROAD_BLOGGER_FREE_DEV", db: nil))
-    }
-
-    @Test func missingAtlasFailsClosed() {
-        do {
-            _ = try Atlas.load(root: URL(fileURLWithPath: "/nonexistent/road-atlas"))
-            Issue.record("expected a refusal")
-        } catch let e as RoadError {
-            #expect(e.code == .refused)
+            #expect(e.code == .atlas)
         } catch {
             Issue.record("unexpected \(error)")
         }

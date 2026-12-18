@@ -54,15 +54,20 @@ After install, ask the user to configure `config/connections.conf` unless it alr
 
 ## Passwords
 
-When a script or test needs a dev or test password, or an API key, get it with `road-secrets get <key>`. Pass it on through standard input or an environment variable. API keys use the kind `apikey` and may be live production keys. Read them only when the task needs them, and never print them.
+When a script or test needs a password or an API key, get it with `road-secrets get <key>`. Pass it on through standard input or an environment variable. Entries may hold live passwords and live API keys. Read them only when the task needs them, and never print them.
 
 - Never echo a password.
 - Never write one to a file in a repository.
 - Never ask the user for one.
-- Never create or change an entry for `prod`.
 - Always call the tool as `road-secrets`, never by its full path.
-- Always write keys exactly as `road-secrets list` prints them. `set`, `sync`, `get`, `copy`, `check` and `delete` take only the key.
-- To create an entry, use `road-secrets add --app <app> --env <env> --kind <db|principal|apikey> --name <NAME>` with the kind's details. Do not guess `--kind`. Pass a current password only through standard input, never as an argument. If you do not have it, use `--via-admin` or ask the user to run `add` themselves.
+- Always write keys exactly as `road-secrets list` prints them, such as `db/roadkitdb/ROAD_DEPLOY`, `app/roadkitdb/road-kit/ADMIN` or `apikey/shared/OPENAI`. `set`, `sync`, `get`, `copy`, `check` and `delete` take only the key.
+- Create a new entry with `add`, never by guessing a key for `set`. Do not guess `--kind`. Use the form for the kind:
+  - `road-secrets add --kind db --db <database> --name <USER> --connection <name> --wallet <zip|dir> --tns <name>`
+  - `road-secrets add --kind app --db <database> --app <app> --name <USER> --env <env>`
+  - `road-secrets add --kind apikey --owner <app|shared> --name <NAME>`
+- Pass a current password or an API key only through standard input, never as an argument. If you do not have the current password, use `--via-admin` or ask the user to run `add` themselves.
+- Run `set` on an entry for a live database or app only when the user has asked for it in this session. It changes a live password, and for an app user it ends every live session.
+- A key that starts `road/` has a version 1 name. Only `list`, `get`, `copy` and `rename` accept it. Ask the user before renaming one.
 - Always write `--env` as the first argument to `bin/run-sql.sh`. The user's approval rules for ADMIN work depend on it.
 
 If `road-secrets` is not installed, tell the user about `bin/install-road-secrets.sh` in the sql-runner repository. Do not install it into a project.

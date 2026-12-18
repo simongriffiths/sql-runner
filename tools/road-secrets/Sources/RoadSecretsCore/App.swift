@@ -82,8 +82,8 @@ public final class App {
         usage: road-secrets <command> [arguments]
 
           init                    check that the tool can use the login keychain
-          list [prefix] [--all]   list keys; never shows passwords
-          add --app <app> --env <env> --kind db|principal|apikey --name <NAME> [details]
+          list [prefix] [--all]   list keys and labels; never shows passwords
+          add --kind db|app|apikey [parts] [details]
                                   create a new entry and set its first password,
                                   or store an API key
           set <key>               generate a new password and apply it everywhere;
@@ -94,24 +94,31 @@ public final class App {
           generate                print a new password; stores and changes nothing
           check <key>             prove the stored password works
           delete <key> [--yes]    remove the entry
+          rename <old-key> <new-key> [--ords-url <url>]
+                                  give an entry a new key, keeping its password
           version, --version      print the version, commit and build time
 
-        <key> is written exactly as list prints it: road/<app>/<env>/<db|principal|apikey>/<NAME>.
+        <key> is written exactly as list prints it:
+          db/<database>/<USER>, app/<database>/<app>/<USER> or apikey/<owner>/<NAME>.
+        Keys under version 1 names (road/...) work only with list, get, copy and rename.
 
-        add details for db:         --connection <name> --wallet <zip|dir> --tns <name>
-                                    [--via-admin] [--yes]
-                                    Without --via-admin, the current password is read from
-                                    standard input. At a terminal you are prompted and the
-                                    input is hidden; piped input prints no prompt.
-        add details for principal:  [--project <path>] [--ords-url <url>]
-        add details for apikey:     [--note <text>]. The value is read from standard input:
-                                    prompted and hidden at a terminal, silent when piped.
-                                    One trailing newline is removed.
-                                    API keys may be for env prod and may be live: use
-                                    least-privilege, spend-capped keys.
+        add --kind db:      --db <database> --name <USER>
+                            --connection <name> --wallet <zip|dir> --tns <name>
+                            [--via-admin] [--yes]
+                            The database named by --tns must be --db. Without
+                            --via-admin, the current password is read from standard
+                            input: prompted and hidden at a terminal, silent when piped.
+        add --kind app:     --db <database> --app <app> --name <USER> --env <env>
+                            [--project <path>] [--ords-url <url>]
+                            --env is what the app's set-principal-password.sh takes.
+                            The ORDS URL defaults to the database's host in road-atlas.
+        add --kind apikey:  --owner <app|shared> --name <NAME> [--note <text>]
+                            The value is read from standard input: prompted and hidden
+                            at a terminal, silent when piped. One trailing newline is
+                            removed. Use least-privilege, spend-capped keys.
 
         Optional on existing keys:  set --via-admin, set --yes (several connections),
-                                    set/sync/check --project <path> (principal keys)
+                                    set/sync/check --project <path> (app keys)
         The project folder defaults to the stored one, else $ROAD_PROJECTS/<app>,
         else ~/Projects/<app>.
         """
@@ -153,19 +160,23 @@ public final class App {
             try list(prefix: a.positionals.first, all: a.flags.contains("all"))
         case "add":
             let a = try Arguments(rest, flags: ["via-admin", "yes"],
-                                  values: ["app", "env", "kind", "name", "connection", "wallet", "tns",
+                                  values: ["kind", "db", "app", "owner", "name", "env", "connection", "wallet", "tns",
                                            "project", "ords-url", "note"])
             try add(a)
+        case "rename":
+            let a = try Arguments(rest, flags: [], values: ["ords-url"])
+            guard a.positionals.count == 2 else { throw RoadError(.usage, "rename takes <old-key> <new-key>") }
+            try rename(a.positionals[0], a.positionals[1], ordsUrl: a.values["ords-url"])
         case "set":
             let a = try Arguments(rest, flags: ["via-admin", "yes"], values: ["project"])
             let key = try oneKey(a)
             switch key.kind {
             case .db:
-                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for principal keys") }
+                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for app keys") }
                 try setDb(key, viaAdmin: a.flags.contains("via-admin"), yes: a.flags.contains("yes"))
-            case .principal:
+            case .app:
                 guard a.flags.isEmpty else { throw RoadError(.usage, "--via-admin and --yes are only for db keys") }
-                try setPrincipal(key, projectOverride: a.values["project"])
+                try setApp(key, projectOverride: a.values["project"])
             case .apikey:
                 guard a.flags.isEmpty, a.values.isEmpty else {
                     throw RoadError(.usage, "set for an API key takes only the key; the value comes from standard input")
@@ -177,21 +188,20 @@ public final class App {
             let key = try oneKey(a)
             switch key.kind {
             case .db:
-                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for principal keys") }
+                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for app keys") }
                 try syncDb(key)
-            case .principal: try syncPrincipal(key, projectOverride: a.values["project"])
+            case .app: try syncApp(key, projectOverride: a.values["project"])
             case .apikey:
-                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for principal keys") }
+                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for app keys") }
                 _ = try existing(key)
                 d.out("nothing to sync for apikey")
             }
         case "get":
-            let key = try oneKey(try Arguments(rest, flags: [], values: []))
-            d.out(try password(key))
+            d.out(try readable(try Arguments(rest, flags: [], values: [])).value)
         case "copy":
-            let key = try oneKey(try Arguments(rest, flags: [], values: []))
-            guard d.copyToClipboard(try password(key)) else { throw RoadError(.external, "could not write to the clipboard") }
-            d.err("copied \(key)")
+            let entry = try readable(try Arguments(rest, flags: [], values: []))
+            guard d.copyToClipboard(entry.value) else { throw RoadError(.external, "could not write to the clipboard") }
+            d.err("copied \(entry.label)")
         case "generate":
             guard try Arguments(rest, flags: [], values: []).positionals.isEmpty else {
                 throw RoadError(.usage, "generate takes no arguments")
@@ -202,11 +212,11 @@ public final class App {
             let key = try oneKey(a)
             switch key.kind {
             case .db:
-                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for principal keys") }
+                guard a.values["project"] == nil else { throw RoadError(.usage, "--project is only for app keys") }
                 try checkDb(key)
-            case .principal: try checkPrincipal(key, projectOverride: a.values["project"])
+            case .app: try checkApp(key, projectOverride: a.values["project"])
             case .apikey:
-                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for principal keys") }
+                guard a.values.isEmpty else { throw RoadError(.usage, "--project is only for app keys") }
                 _ = try existing(key)
                 d.out("nothing to check for apikey")
             }
@@ -227,15 +237,27 @@ public final class App {
 
     func oneKey(_ a: Arguments) throws -> Key {
         guard a.positionals.count == 1 else {
-            throw RoadError(.usage, "expected exactly one key, written as list prints it: road/<app>/<env>/<kind>/<NAME>")
+            throw RoadError(.usage, "expected exactly one key, written as list prints it")
         }
         return try Key.parse(a.positionals[0])
+    }
+
+    /// `get` and `copy`: the value and label of a version 2 or version 1 key (Section 5.8).
+    func readable(_ a: Arguments) throws -> (value: String, label: String) {
+        guard a.positionals.count == 1 else {
+            throw RoadError(.usage, "expected exactly one key, written as list prints it")
+        }
+        if let old = LegacyKey.parse(a.positionals[0]) {
+            return (try password(service: old.service, account: old.account, key: old.description), old.label)
+        }
+        let key = try Key.parse(a.positionals[0])
+        return (try password(key), key.label)
     }
 
     /// The entry's attributes, or exit 3 pointing to `add`.
     func existing(_ key: Key) throws -> ItemAttributes {
         guard let attributes = try d.store.attributes(service: key.service, account: key.account) else {
-            throw RoadError(.notFound, "no entry for \(key). Create it with: road-secrets add --app \(key.app) --env \(key.env) --kind \(key.kind.rawValue) --name \(key.name) ...")
+            throw RoadError(.notFound, "no entry for \(key). Create it with: \(key.addCommand)")
         }
         return attributes
     }
@@ -243,61 +265,58 @@ public final class App {
     // MARK: add
 
     /// `add`: builds the key from named parts, refuses an existing one, and does the first set.
-    /// It never asks a question.
+    /// It never asks a question (Section 7.3).
     func add(_ a: Arguments) throws {
         guard a.positionals.isEmpty else {
-            throw RoadError(.usage, "add takes no key: give --app, --env, --kind and --name")
+            throw RoadError(.usage, "add takes no key: give --kind and the key's parts")
         }
-        let missing = ["app", "env", "kind", "name"].filter { a.values[$0] == nil }.map { "--\($0)" }
-        guard missing.isEmpty, let app = a.values["app"], let env = a.values["env"],
-              let kindText = a.values["kind"], let name = a.values["name"] else {
-            throw RoadError(.usage, "add needs \(missing.joined(separator: ", "))")
+        guard let kindText = a.values["kind"] else { throw RoadError(.usage, "add needs --kind db, app or apikey") }
+        guard let kind = Kind(rawValue: kindText) else { throw RoadError(.usage, "--kind must be db, app or apikey") }
+        // The parts that make the key, the required details and the optional ones, by kind.
+        let (parts, required, optional, flags): ([String], [String], [String], Set<String>) = switch kind {
+        case .db: (["db", "name"], ["connection", "wallet", "tns"], [], ["via-admin", "yes"])
+        case .app: (["db", "app", "name"], ["env"], ["project", "ords-url"], [])
+        case .apikey: (["owner", "name"], [], ["note"], [])
         }
-        guard let kind = Kind(rawValue: kindText) else {
-            throw RoadError(.usage, "--kind must be db, principal or apikey")
+        let wrong = a.values.keys.filter { $0 != "kind" && !(parts + required + optional).contains($0) }.sorted()
+            + a.flags.subtracting(flags).sorted()
+        guard wrong.isEmpty else {
+            throw RoadError(.usage, "\(wrong.map { "--\($0)" }.joined(separator: ", ")) cannot be used with --kind \(kind.rawValue)")
         }
-        let key = try Key.parse("road/\(app)/\(env)/\(kind.rawValue)/\(name)")
+        let missing = (parts + required).filter { a.values[$0] == nil }
+        guard missing.isEmpty else {
+            throw RoadError(.usage, "add --kind \(kind.rawValue) needs \(missing.map { "--\($0)" }.joined(separator: ", "))")
+        }
+        let key = try Key.parse(([kind.rawValue] + parts.map { a.values[$0]! }).joined(separator: "/"))
         if try d.store.attributes(service: key.service, account: key.account) != nil {
             throw RoadError(.usage, "\(key) already exists. To change its password, run: road-secrets set \(key)")
         }
-        if kind != .apikey && a.values["note"] != nil {
-            throw RoadError(.usage, "--note is only for apikey keys")
-        }
         switch kind {
         case .apikey:
-            let wrong = ["connection", "wallet", "tns", "project", "ords-url"].filter { a.values[$0] != nil }
-            guard wrong.isEmpty, a.flags.isEmpty else {
-                throw RoadError(.usage, "an apikey takes only --note; the value comes from standard input")
-            }
             try storeApiKey(key, value: try readApiKey(key), note: a.values["note"], existing: nil)
         case .db:
-            let wrong = ["project", "ords-url"].filter { a.values[$0] != nil }
-            guard wrong.isEmpty else { throw RoadError(.usage, "--project and --ords-url are only for principal keys") }
             let atlas = try loadAtlas()
-            let target = try resolveDb(key, a.values, atlas: atlas)
             // Refuse before reading anything from standard input.
-            if key.isAdmin && key.app != target.db {
-                throw RoadError(.usage, "an ADMIN key must use the database name as its app: --app \(target.db)")
-            }
-            try ProdGuard.check(key: key, db: target.db, connections: [target.connection], atlas: atlas)
+            let target = try resolveDb(key, a.values, atlas: atlas)
             var old: String?
             let viaAdmin = a.flags.contains("via-admin")
             if !viaAdmin {
-                guard let typed = d.terminal.readStandardInputSecret(prompt: "Current password for \(key) (input hidden): ") else {
+                guard let typed = d.terminal.readStandardInputSecret(prompt: "Current password for \(key.label) (input hidden): ") else {
                     throw RoadError(.usage,
                         "no current password on standard input for \(key.name). Pipe it in, or use --via-admin.")
                 }
                 old = typed
             }
-            try changeDb(key, target: target, atlas: atlas, viaAdmin: viaAdmin, yes: a.flags.contains("yes"),
+            try changeDb(key, target: target, viaAdmin: viaAdmin, yes: a.flags.contains("yes"),
                          interactive: false, old: old, existing: nil)
-        case .principal:
-            let wrong = ["connection", "wallet", "tns"].filter { a.values[$0] != nil }
-            guard wrong.isEmpty, a.flags.isEmpty else {
-                throw RoadError(.usage, "--connection, --wallet, --tns, --via-admin and --yes are only for db keys")
+        case .app:
+            let atlas = try loadAtlas()
+            guard atlas.isActiveDatabase(key.database) else {
+                throw RoadError(.usage, "\(key.database) is not an active db line in road-atlas databases.conf")
             }
             let project = projectFor(key, override: a.values["project"], meta: nil)
-            try changePrincipal(key, project: project, ords: a.values["ords-url"], existing: nil)
+            try changeApp(key, env: a.values["env"]!, project: project,
+                          ords: a.values["ords-url"] ?? atlas.ordsBase(db: key.database), existing: nil)
         }
         d.out(key.description)
     }
@@ -306,7 +325,7 @@ public final class App {
 
     /// Reads an API key value from standard input and removes one trailing newline only.
     func readApiKey(_ key: Key) throws -> String {
-        let value = App.trimOneNewline(d.terminal.readStandardInputAll(prompt: "Paste value for \(key) (input hidden): ") ?? "")
+        let value = App.trimOneNewline(d.terminal.readStandardInputAll(prompt: "Paste value for \(key.label) (input hidden): ") ?? "")
         guard !value.isEmpty else {
             throw RoadError(.usage, "no value on standard input for \(key). Pipe the API key in; nothing was changed.")
         }
@@ -344,7 +363,11 @@ public final class App {
     // MARK: Store helpers
 
     func password(_ key: Key) throws -> String {
-        guard let value = try d.store.read(service: key.service, account: key.account) else {
+        try password(service: key.service, account: key.account, key: key.description)
+    }
+
+    func password(service: String, account: String, key: String) throws -> String {
+        guard let value = try d.store.read(service: service, account: account) else {
             throw RoadError(.notFound, "no entry for \(key)")
         }
         return value
@@ -378,7 +401,7 @@ public final class App {
     // MARK: init, list, delete
 
     func initCheck() throws {
-        let service = "road-secrets/init-check"
+        let service = "road-secrets-init-check"
         let probe = d.generator.generate()
         try d.store.write(service: service, account: "road", password: probe, label: "road-secrets init check",
                           comment: "temporary", generic: nil)
@@ -388,17 +411,25 @@ public final class App {
         d.out("road-secrets: login keychain OK")
     }
 
+    /// Version 2 entries, and version 1 entries under their old keys (Sections 7.2 and 5.8).
     func list(prefix: String?, all: Bool) throws {
-        let prefixes = [Key.servicePrefix] + (all ? [Key.previousPrefix] : [])
-        let rows = try d.store.list(prefixes: prefixes).compactMap { item -> (Key, Bool, ItemAttributes)? in
-            guard let parsed = Key.from(service: item.service, account: item.account) else { return nil }
-            return (parsed.key, parsed.previous, item)
+        var prefixes = [Key.servicePrefix, LegacyKey.servicePrefix]
+        if all { prefixes += [Key.previousPrefix, LegacyKey.previousPrefix] }
+        let rows = try d.store.list(prefixes: prefixes).compactMap { item -> (key: String, label: String, previous: Bool, item: ItemAttributes)? in
+            if let p = Key.from(service: item.service, account: item.account) {
+                return (p.key.description, p.key.label, p.previous, item)
+            }
+            if let p = LegacyKey.from(service: item.service, account: item.account) {
+                return (p.key.description, p.key.label, p.previous, item)
+            }
+            return nil
         }
-        .filter { prefix == nil || $0.0.description.hasPrefix(prefix!) }
-        .sorted { ($0.0.description, $0.1 ? 1 : 0) < ($1.0.description, $1.1 ? 1 : 0) }
-        for (key, previous, item) in rows {
-            let date = item.comment.hasPrefix("set ") ? String(item.comment.dropFirst(4)) : item.comment
-            d.out("\(key)\t\(date)\t\(key.label)\(previous ? "\t(previous)" : "")")
+        .filter { prefix == nil || $0.key.hasPrefix(prefix!) }
+        .sorted { ($0.key, $0.previous ? 1 : 0) < ($1.key, $1.previous ? 1 : 0) }
+        for row in rows {
+            let comment = row.item.comment
+            let date = comment.hasPrefix("set ") ? String(comment.dropFirst(4)) : comment
+            d.out("\(row.key)\t\(date)\t\(row.label)\(row.previous ? "\t(previous)" : "")")
         }
     }
 
@@ -417,6 +448,76 @@ public final class App {
         try d.store.delete(service: key.service, account: key.account)
         try d.store.delete(service: key.previousService, account: key.account)
         d.out("deleted \(key)")
+    }
+
+    // MARK: rename (spec Section 7.10a)
+
+    /// Gives an entry a new key, keeping its password. Changes nothing outside the Keychain.
+    func rename(_ oldText: String, _ newText: String, ordsUrl: String?) throws {
+        let old: (kind: Kind, service: String, previous: String, name: String, app: String, env: String?)
+        if let l = LegacyKey.parse(oldText) {
+            old = (l.newKind, l.service, l.previousService, l.name, l.app, l.env)
+        } else {
+            let k = try Key.parse(oldText)
+            old = (k.kind, k.service, k.previousService, k.name, k.app, nil)
+        }
+        guard LegacyKey.parse(newText) == nil else { throw RoadError(.usage, "the new key must be a version 2 key") }
+        let new = try Key.parse(newText)
+        guard let attributes = try d.store.attributes(service: old.service, account: old.name) else {
+            throw RoadError(.notFound, "no entry for \(oldText)")
+        }
+        guard try d.store.attributes(service: new.service, account: new.account) == nil else {
+            throw RoadError(.usage, "\(new) already exists")
+        }
+        guard new.kind == old.kind else {
+            throw RoadError(.usage, "\(oldText) is a \(old.kind.rawValue) entry, so the new key must start \(old.kind.rawValue)/")
+        }
+        guard new.name == old.name else { throw RoadError(.usage, "the new key must keep the name \(old.name)") }
+        guard ordsUrl == nil || new.kind == .app else { throw RoadError(.usage, "--ords-url is only for app keys") }
+        guard try d.store.attributes(service: old.previous, account: old.name) == nil else {
+            throw RoadError(.usage,
+                "\(oldText) has a previous item, so a change did not finish. Run sync on it first, or delete the previous item.")
+        }
+
+        var meta = (attributes.generic.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+        switch new.kind {
+        case .db:
+            guard let db = meta["db"] as? String, db == new.database else {
+                throw RoadError(.usage, "the entry's database is \((meta["db"] as? String) ?? "not stored"), not \(new.database)")
+            }
+        case .app:
+            guard new.app == old.app else { throw RoadError(.usage, "the new key must keep the app \(old.app)") }
+            if let env = old.env { meta["env"] = env }
+            let oldUrl = meta["ords_url"] as? String
+            var url = ordsUrl
+            if url == nil {
+                url = try loadAtlas().ordsBase(db: new.database)
+                if url == nil {
+                    d.err("warning: road-atlas has no host for \(new.database), so the stored ORDS URL is kept")
+                    url = oldUrl
+                }
+            }
+            if url != oldUrl { d.err("ORDS URL changed from \(oldUrl ?? "(none)") to \(url ?? "(none)")") }
+            meta["ords_url"] = url
+        case .apikey:
+            break
+        }
+        let value = try password(service: old.service, account: old.name, key: oldText)
+        let generic = meta.isEmpty ? attributes.generic
+            : try JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys])
+
+        do {
+            try d.store.write(service: new.service, account: new.account, password: value, label: new.label,
+                              comment: attributes.comment, generic: generic)
+            guard try d.store.read(service: new.service, account: new.account) == value else {
+                throw RoadError(.keychain, "the new entry did not read back the same password")
+            }
+        } catch {
+            try? d.store.delete(service: new.service, account: new.account)
+            throw (error as? RoadError) ?? RoadError(.keychain, "could not write \(new)")
+        }
+        try d.store.delete(service: old.service, account: old.name)
+        d.out(new.description)
     }
 
     // MARK: db keys
@@ -451,17 +552,18 @@ public final class App {
         guard let db = databaseName(fromConnectString: tns) else {
             throw RoadError(.usage, "cannot derive a database name from \(tns): expected a _high, _medium, _low, _tp or _tpurgent suffix")
         }
+        guard db == key.database else {
+            throw RoadError(.usage, "\(tns) is on database \(db), not \(key.database): --db must be \(db)")
+        }
         guard atlas.isActiveDatabase(db) else {
             throw RoadError(.usage, "\(db) is not an active db line in road-atlas databases.conf")
         }
         return DbTarget(meta: meta, connection: connection, wallet: wallet, tns: tns, db: db)
     }
 
-    /// Section 7.4, step 4. Applies the production guard to what it finds.
-    func discover(_ key: Key, db: String, atlas: Atlas, sql: SQLcl) throws -> [SavedConnection] {
-        let found = Connmgr.matching(try sql.discover(), user: key.name, db: db)
-        try ProdGuard.check(key: key, db: db, connections: found.map(\.name), atlas: atlas)
-        return found
+    /// Section 7.4, step 4.
+    func discover(_ key: Key, db: String, sql: SQLcl) throws -> [SavedConnection] {
+        Connmgr.matching(try sql.discover(), user: key.name, db: db)
     }
 
     /// `set` for an existing db key: everything comes from the entry.
@@ -470,13 +572,13 @@ public final class App {
         let atlas = try loadAtlas()
         let target = try resolveDb(key, nil, atlas: atlas)
         let old = viaAdmin ? nil : try password(key)
-        try changeDb(key, target: target, atlas: atlas, viaAdmin: viaAdmin, yes: yes,
+        try changeDb(key, target: target, viaAdmin: viaAdmin, yes: yes,
                      interactive: d.terminal.isInteractive, old: old, existing: attributes)
     }
 
     /// Section 7.4, steps 2 to 10. `old` is the current password, unless `viaAdmin`.
     /// `existing` is the current entry, or nil when `add` creates it.
-    func changeDb(_ key: Key, target: DbTarget, atlas: Atlas, viaAdmin: Bool, yes: Bool, interactive: Bool,
+    func changeDb(_ key: Key, target: DbTarget, viaAdmin: Bool, yes: Bool, interactive: Bool,
                   old: String?, existing: ItemAttributes?) throws {
         let sql = try sqlcl()
 
@@ -486,17 +588,13 @@ public final class App {
             throw RoadError(.usage, "connection \(target.connection) logs in as \(named.loginUser), not \(key.name)")
         }
 
-        // Step 3.
-        if key.isAdmin {
-            guard key.app == target.db else {
-                throw RoadError(.usage, "an ADMIN key must use the database name as its app: --app \(target.db)")
-            }
-            guard !viaAdmin else { throw RoadError(.usage, "--via-admin cannot be used on the ADMIN entry itself") }
+        // Step 3: the key form gives each database one ADMIN entry (Section 5.5).
+        if key.isAdmin && viaAdmin {
+            throw RoadError(.usage, "--via-admin cannot be used on the ADMIN entry itself")
         }
-        try ProdGuard.check(key: key, db: target.db, connections: [target.connection], atlas: atlas)
 
         // Step 4.
-        let found = try discover(key, db: target.db, atlas: atlas, sql: sql)
+        let found = try discover(key, db: target.db, sql: sql)
         d.err("\(found.count) saved connection(s) log in as \(key.name) on \(target.db): \(found.map(\.name).joined(separator: ", "))")
         if found.count > 1 && !yes {
             guard interactive else {
@@ -558,16 +656,13 @@ public final class App {
         d.err("road-secrets: set \(key). Re-saved \(found.count) connection(s).")
     }
 
-    /// The single ADMIN entry for a database (Section 5.5).
+    /// The ADMIN entry for a database, `db/<database>/ADMIN` (Section 5.5).
     func adminEntry(db: String) throws -> (password: String, meta: DbMeta) {
-        let entries = try d.store.list(prefixes: ["road/\(db)/"]).filter {
-            $0.account == "ADMIN" && $0.service.hasSuffix("/db")
-        }
-        guard entries.count == 1, let entry = entries.first,
-              let meta = Meta.decode(DbMeta.self, entry.generic),
-              let value = try d.store.read(service: entry.service, account: entry.account) else {
-            throw RoadError(.usage,
-                "no ADMIN entry for \(db). Adopt road/\(db)/<env>/db/ADMIN first, unless \(db) serves production, in which case it has none.")
+        let key = Key.db(db, "ADMIN")
+        guard let attributes = try d.store.attributes(service: key.service, account: key.account),
+              let meta = Meta.decode(DbMeta.self, attributes.generic),
+              let value = try d.store.read(service: key.service, account: key.account) else {
+            throw RoadError(.usage, "no ADMIN entry for \(db). Add \(key) first.")
         }
         return (value, meta)
     }
@@ -609,7 +704,7 @@ public final class App {
         let atlas = try loadAtlas()
         let target = try resolveDb(key, nil, atlas: atlas)
         let sql = try sqlcl()
-        let found = try discover(key, db: target.db, atlas: atlas, sql: sql)
+        let found = try discover(key, db: target.db, sql: sql)
         let zip = try WalletZip.prepare(target.wallet, runner: d.runner)
         defer { zip.remove() }
         let failed = try resave(found, password: value, zip: zip.path, sql: sql, secrets: [value])
@@ -643,7 +738,7 @@ public final class App {
             problems.append("Keychain password")
         }
 
-        let found = try discover(key, db: target.db, atlas: atlas, sql: sql)
+        let found = try discover(key, db: target.db, sql: sql)
         let failed = try sql.test(found.map(\.name))
         d.out("\(found.count - failed.count) of \(found.count) saved connection(s) pass connmgr test")
         for name in failed { d.out("FAILED: \(name)") }
@@ -651,11 +746,11 @@ public final class App {
         guard problems.isEmpty else { throw RoadError(.external, "check failed: \(problems.joined(separator: ", "))") }
     }
 
-    // MARK: principal keys
+    // MARK: app keys
 
-    /// The project folder for a principal key: `--project`, else the stored one, else
+    /// The project folder for an app key: `--project`, else the stored one, else
     /// `$ROAD_PROJECTS/<app>`, else `~/Projects/<app>`. Works from any folder.
-    func projectFor(_ key: Key, override: String?, meta: PrincipalMeta?) -> URL {
+    func projectFor(_ key: Key, override: String?, meta: AppMeta?) -> URL {
         if let override { return URL(fileURLWithPath: override).standardizedFileURL }
         if let stored = meta?.project { return URL(fileURLWithPath: stored) }
         if let base = d.environment["ROAD_PROJECTS"], !base.isEmpty {
@@ -664,16 +759,18 @@ public final class App {
         return d.home.appendingPathComponent("Projects").appendingPathComponent(key.app)
     }
 
-    /// `set` for an existing principal key.
-    func setPrincipal(_ key: Key, projectOverride: String?) throws {
+    /// `set` for an existing app key. The environment and ORDS URL come from the metadata.
+    func setApp(_ key: Key, projectOverride: String?) throws {
         let attributes = try existing(key)
-        let meta = Meta.decode(PrincipalMeta.self, attributes.generic)
-        try changePrincipal(key, project: projectFor(key, override: projectOverride, meta: meta),
-                            ords: meta?.ords_url, existing: attributes)
+        guard let meta = Meta.decode(AppMeta.self, attributes.generic) else {
+            throw RoadError(.usage, "\(key) has no env stored. Delete it and add it again.")
+        }
+        try changeApp(key, env: meta.env, project: projectFor(key, override: projectOverride, meta: meta),
+                      ords: meta.ords_url, existing: attributes)
     }
 
     /// Section 7.5. `existing` is the current entry, or nil when `add` creates it.
-    func changePrincipal(_ key: Key, project: URL, ords givenOrds: String?, existing: ItemAttributes?) throws {
+    func changeApp(_ key: Key, env: String, project: URL, ords: String?, existing: ItemAttributes?) throws {
         // Step 1.
         guard project.lastPathComponent == key.app else {
             throw RoadError(.usage, "the project \(project.path) is not \(key.app)")
@@ -683,36 +780,32 @@ public final class App {
             throw RoadError(.usage, "\(script.path) not found. Give --project if the app is somewhere else.")
         }
 
-        // Step 2: Key.parse already refuses env prod.
-        try ProdGuard.check(key: key, db: nil, connections: [], atlas: Atlas())
-        let ords = givenOrds ?? (try? loadAtlas())?.ordsBase(app: key.app, env: key.env)
+        // Step 2.
+        d.err("warning: every live session for \(key.label) (\(env)) will end.")
 
         // Step 3.
-        d.err("warning: every live session for principal \(key.name) in \(key.app) \(key.env) will end.")
-
-        // Step 4.
         let current = existing == nil ? nil : try d.store.read(service: key.service, account: key.account)
         if let current, let existing { try keepPrevious(key, value: current, attributes: existing) }
         let new = d.generator.generate(avoiding: [key.name])
-        let newMeta = PrincipalMeta(set_at: Clock.iso8601(d.now()), project: project.path, ords_url: ords)
+        let newMeta = AppMeta(set_at: Clock.iso8601(d.now()), env: env, project: project.path, ords_url: ords)
         try d.store.write(service: key.service, account: key.account, password: new, label: key.label,
                           comment: comment(), generic: Meta.encode(newMeta))
 
-        // Step 5: the password goes in twice on standard input, never as an argument.
-        let result = try d.runner.run(script.path, ["--env", key.env, "--subject", key.name],
+        // Step 4: the password goes in twice on standard input, never as an argument.
+        let result = try d.runner.run(script.path, ["--env", env, "--subject", key.name],
                                       stdin: "\(new)\n\(new)\n", environment: d.environment, directory: project)
         guard result.status == 0 else {
-            // Step 6.
+            // Step 5.
             restore(key, value: current, attributes: existing)
             throw RoadError(.external,
                 "set-principal-password.sh failed (exit \(result.status)); nothing changed:\n\(scrub(result.output, secrets: [new]))")
         }
         try d.store.delete(service: key.previousService, account: key.account)
 
-        // Step 7.
+        // Step 6.
         let note = try updateLocalEnv(key, project: project, password: new)
 
-        // Step 8.
+        // Step 7.
         d.err("road-secrets: set \(key). \(note)")
     }
 
@@ -724,7 +817,7 @@ public final class App {
                                           isIgnored: d.isLocalEnvIgnored)
         } catch let error as RoadError {
             throw RoadError(.external,
-                "the principal and the Keychain have the new password, but config/local.env was not updated: \(error.message) Then run: road-secrets sync \(key)")
+                "the app user and the Keychain have the new password, but config/local.env was not updated: \(error.message) Then run: road-secrets sync \(key)")
         }
         switch outcome {
         case .missing:
@@ -736,18 +829,18 @@ public final class App {
         }
     }
 
-    func syncPrincipal(_ key: Key, projectOverride: String?) throws {
+    func syncApp(_ key: Key, projectOverride: String?) throws {
         let attributes = try existing(key)
         let value = try password(key)
         let project = projectFor(key, override: projectOverride,
-                                 meta: Meta.decode(PrincipalMeta.self, attributes.generic))
+                                 meta: Meta.decode(AppMeta.self, attributes.generic))
         d.out("road-secrets: \(try updateLocalEnv(key, project: project, password: value))")
     }
 
-    func checkPrincipal(_ key: Key, projectOverride: String?) throws {
+    func checkApp(_ key: Key, projectOverride: String?) throws {
         let attributes = try existing(key)
         let value = try password(key)
-        let meta = Meta.decode(PrincipalMeta.self, attributes.generic)
+        let meta = Meta.decode(AppMeta.self, attributes.generic)
         let projectPath = projectFor(key, override: projectOverride, meta: meta).path
         var problems: [String] = []
 

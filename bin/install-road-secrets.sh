@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds road-secrets and installs it for the current user (road-secrets spec Section 10).
 #
-# road-secrets keeps ROAD dev and test passwords in the login keychain. Each Keychain item trusts
+# road-secrets keeps database, app-user and API-key secrets in the login keychain. Each Keychain item trusts
 # exactly one program, ~/.local/bin/road-secrets, so the binary lives at that fixed path, outside
 # every repository. It is never copied into a project.
 
@@ -47,7 +47,7 @@ esac
 # 5. road-atlas.
 ATLAS="${ROAD_ATLAS:-${HOME}/Projects/road-atlas}"
 if [[ ! -f "${ATLAS}/environments.conf" || ! -f "${ATLAS}/databases.conf" ]]; then
-  echo "[WARN] road-atlas not found at ${ATLAS}. set refuses to run without it."
+  echo "[WARN] road-atlas not found at ${ATLAS}. add, set, sync and check need it for most entries."
   echo "[WARN] Set ROAD_ATLAS to the road-atlas checkout, for example in ~/.zshrc."
 fi
 
@@ -61,3 +61,11 @@ cat <<'WARN'
 [WARN] once per item. Do not rebuild just before leaving an unattended run: the run would
 [WARN] stop at the first prompt.
 WARN
+
+# 8. Entries under version 1 names (spec Section 5.8).
+V1_COUNT="$("${TARGET}" list | grep -c '^road/' || true)"
+if [[ "${V1_COUNT}" -gt 0 ]]; then
+  echo "[WARN] ${V1_COUNT} entries still have version 1 names (road/...). get and copy still work on them."
+  echo "[WARN] Give each a version 2 name with: road-secrets rename <old-key> <new-key>"
+  echo "[WARN] See spec/road-secrets-spec.md, Section 15, item 1, for the names to use."
+fi

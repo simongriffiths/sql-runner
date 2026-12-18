@@ -22,13 +22,16 @@ public struct DbMeta: Codable, Equatable {
     }
 }
 
-public struct PrincipalMeta: Codable, Equatable {
+public struct AppMeta: Codable, Equatable {
     public var set_at: String
+    /// Passed to the app's `set-principal-password.sh --env`. Not part of the key (Section 5.3).
+    public var env: String
     public var project: String
     public var ords_url: String?
 
-    public init(set_at: String, project: String, ords_url: String?) {
+    public init(set_at: String, env: String, project: String, ords_url: String?) {
         self.set_at = set_at
+        self.env = env
         self.project = project
         self.ords_url = ords_url
     }
