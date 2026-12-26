@@ -53,7 +53,7 @@ TARGET_DIR="$(cd "${TARGET_DIR}" && pwd)"
 copy_from_root() {
   local source_root="$1"
 
-  mkdir -p "${TARGET_DIR}/bin" "${TARGET_DIR}/config" "${TARGET_DIR}/examples" "${TARGET_DIR}/docs"
+  mkdir -p "${TARGET_DIR}/bin" "${TARGET_DIR}/config" "${TARGET_DIR}/examples"
 
   # Copy only the runner's own scripts. bin/install-road-secrets.sh installs a per-user tool and
   # must never go into a project. Set modes only on the files copied, so a project's own scripts
@@ -69,14 +69,12 @@ copy_from_root() {
   cp "${source_root}/bin/sql/"*.sql "${source_root}/bin/sql/guard.sh" "${source_root}/bin/sql/query.sh" "${TARGET_DIR}/bin/sql/"
   chmod +x "${TARGET_DIR}/bin/sql/guard.sh" "${TARGET_DIR}/bin/sql/query.sh"
 
-  local file
-  for file in config/connections.conf.example docs/publishing-checklist.md; do
-    if [[ ! -f "${TARGET_DIR}/${file}" ]]; then
-      cp "${source_root}/${file}" "${TARGET_DIR}/${file}"
-    else
-      echo "[INFO] Preserved existing ${file}"
-    fi
-  done
+  local file=config/connections.conf.example
+  if [[ ! -f "${TARGET_DIR}/${file}" ]]; then
+    cp "${source_root}/${file}" "${TARGET_DIR}/${file}"
+  else
+    echo "[INFO] Preserved existing ${file}"
+  fi
   cp "${source_root}/examples/verify-connection.sql" "${TARGET_DIR}/examples/verify-connection.sql"
 
   if [[ ! -f "${TARGET_DIR}/config/connections.conf" ]]; then

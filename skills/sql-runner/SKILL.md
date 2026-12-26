@@ -54,13 +54,15 @@ After install, ask the user to configure `config/connections.conf` unless it alr
 
 ## Passwords
 
+These rules apply where `road-secrets` is installed. It is an optional tool for macOS, kept in the sql-runner repository.
+
 When a script or test needs a password or an API key, get it with `road-secrets get <key>`. Pass it on through standard input or an environment variable. Entries may hold live passwords and live API keys. Read them only when the task needs them, and never print them.
 
 - Never echo a password.
 - Never write one to a file in a repository.
 - Never ask the user for one.
 - Always call the tool as `road-secrets`, never by its full path.
-- Always write keys exactly as `road-secrets list` prints them, such as `db/roadkitdb/ROAD_DEPLOY`, `app/roadkitdb/road-kit/ADMIN` or `apikey/shared/OPENAI`. `set`, `sync`, `get`, `copy`, `check` and `delete` take only the key.
+- Always write keys exactly as `road-secrets list` prints them, such as `db/mydb/DEPLOY_USER`, `app/mydb/my-app/ADMIN` or `apikey/shared/OPENAI`. `set`, `sync`, `get`, `copy`, `check` and `delete` take only the key.
 - Create a new entry with `add`, never by guessing a key for `set`. Do not guess `--kind`. Use the form for the kind:
   - `road-secrets add --kind db --db <database> --name <USER> --connection <name> --wallet <zip|dir> --tns <name>`
   - `road-secrets add --kind app --db <database> --app <app> --name <USER> --env <env>`
@@ -70,7 +72,7 @@ When a script or test needs a password or an API key, get it with `road-secrets 
 - A key that starts `road/` has a version 1 name. Only `list`, `get`, `copy` and `rename` accept it. Ask the user before renaming one.
 - Always write `--env` as the first argument to `bin/run-sql.sh`. The user's approval rules for ADMIN work depend on it.
 
-If `road-secrets` is not installed, tell the user about `bin/install-road-secrets.sh` in the sql-runner repository. Do not install it into a project.
+If `road-secrets` is not installed, use the project's own way of handling passwords. You can tell the user about `bin/install-road-secrets.sh` in the sql-runner repository. Do not install it into a project.
 
 ## Drivers and bin/sql files
 
@@ -90,7 +92,7 @@ A driver looks like this:
 @bin/sql/log END deploy/create/10_tables/items.sql
 ```
 
-Sessions start with `serveroutput off`. A script that prints with `dbms_output` turns it on itself. See `spec/run-sql-v2-minimal.md`.
+Sessions start with `serveroutput off`. A script that prints with `dbms_output` turns it on itself. See `spec/run-sql-v2-minimal.md` in the sql-runner repository.
 
 ## Commands
 

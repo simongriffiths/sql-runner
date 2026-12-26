@@ -66,7 +66,7 @@ road-kit (`run-sql-with-history`), point here rather than describing the runner 
 
 ### Installer into another repo
 - **Slug:** sql-runner-installer
-- **Summary:** Copies `bin/run-sql.sh`, `bin/db-history-*.sh`, `bin/sql/`, the example connection map and the smoke-test script into a target repo, either from a local checkout or from a shallow clone of GitHub. An existing `config/connections.conf` is kept. Since `v2.0.1`, an existing `config/connections.conf.example` and `docs/publishing-checklist.md` are kept too.
+- **Summary:** Copies `bin/run-sql.sh`, `bin/db-history-*.sh`, `bin/sql/`, the example connection map and the smoke-test script into a target repo, either from a local checkout or from a shallow clone of GitHub. An existing `config/connections.conf` is kept. Since `v2.0.1`, an existing `config/connections.conf.example` is kept too.
 - **Location:** `skills/sql-runner/scripts/install-sql-runner.sh`, `skills/sql-runner/references/workflow.md`
 - **Status:** in-use
 - **Notes:** Updating is the same command. It overwrites the files it copies, so local edits to them are lost; a repo's other `bin/` files are left alone. It does not copy `skills/sql-runner` itself. It has no option to choose a tag: to pin a release, clone sql-runner at the tag and run that clone's installer with `--source local`.

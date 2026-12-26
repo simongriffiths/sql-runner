@@ -19,7 +19,6 @@ The installer copies:
 - `bin/run-sql.sh`, the `bin/db-history-*.sh` scripts and `bin/sql/*.sql`. It does not copy `bin/install-road-secrets.sh`, which installs a per-user tool and does not belong in a project.
 - `config/connections.conf.example`
 - `examples/verify-connection.sql`
-- `docs/publishing-checklist.md`
 
 It does not overwrite `config/connections.conf`.
 
@@ -32,7 +31,7 @@ cd /path/to/target-project
 bin/run-sql.sh --env dev --script path/to/script.sql
 ```
 
-Do not run another project's SQL through `/Users/simon/Oracle/sql-runner/bin/run-sql.sh` or any other central checkout. The runner derives its log and history root from the location of `bin/run-sql.sh`, so central execution writes logs into the central source repository.
+Do not run another project's SQL through a central `sql-runner` checkout. The runner derives its log and history root from the location of `bin/run-sql.sh`, so central execution writes logs into the central source repository.
 
 The source repository guard blocks non-example SQL scripts by default. Override only for intentional source-repo maintenance:
 
