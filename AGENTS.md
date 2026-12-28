@@ -13,7 +13,9 @@ Instructions for coding agents working in this repository.
 `sql-runner` is a small, auditable SQLcl runner: it runs project SQL through saved SQLcl
 connections, checks which database it reached, writes structured logs under `logs/<env>/runs`, fails a
 run that leaves an invalid object, and indexes run history into SQLite. It ignores `INTENT` blocks.
-The current spec is `spec/run-sql-v2-minimal.md`.
+The current spec is
+`spec/run-sql-spec.md`. `spec/run-sql-v2-minimal.md` holds the design of version 2 and the conventions
+for scripts. When the runner's behaviour changes, change `spec/run-sql-spec.md` in the same commit.
 
 **The log files are the source of truth. The SQLite database is a rebuildable query surface.**
 

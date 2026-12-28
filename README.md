@@ -6,6 +6,8 @@ Small, auditable SQLcl runner for Oracle Database projects.
 
 The log files are the source of truth. The SQLite database is only a rebuildable query surface.
 
+`spec/run-sql-spec.md` is the full specification of the runner.
+
 ## Requirements
 
 - Bash

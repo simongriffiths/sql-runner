@@ -1,5 +1,8 @@
 # run-sql v2: minimal specification
 
+> The full current specification is `run-sql-spec.md`. This document records the design of version 2, the
+> reasons for it, and the conventions for scripts in Section 4.
+
 **Version:** 0.6 (draft)
 **Date:** 2026-12-17
 **Status:** Version 0.3 approved on 16 December 2026 and built in `bin/run-sql.sh` and `bin/sql/` (`b5f6644`). It replaces `run-sql-v2-spec-v1.md`. Version 0.4 adds the connection guard (Section 3.6). It was built on 16 December 2026 and tagged `v2.0.0`. `v2.0.1` makes the database match exact (Section 3.6.3) and stops the installer replacing a repository's own example files. Version 0.5 adds the invalid-object check before the run (Section 3.2). It was built on 17 December 2026 and tagged `v2.0.2`. Version 0.6 adds query mode (Section 3.7) and the rule against connecting directly (Section 3.8). It was built on 17 December 2026 and tagged `v2.1.0`. Open questions are in Section 8.
