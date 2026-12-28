@@ -11,8 +11,9 @@ Instructions for coding agents working in this repository.
 ## What this is, and who depends on it
 
 `sql-runner` is a small, auditable SQLcl runner: it runs project SQL through saved SQLcl
-connections, writes structured logs under `logs/<env>/runs`, extracts an `INTENT` block from each
-script, and indexes run history into SQLite.
+connections, checks which database it reached, writes structured logs under `logs/<env>/runs`, fails a
+run that leaves an invalid object, and indexes run history into SQLite. It ignores `INTENT` blocks.
+The current spec is `spec/run-sql-v2-minimal.md`.
 
 **The log files are the source of truth. The SQLite database is a rebuildable query surface.**
 
@@ -32,5 +33,4 @@ listed as consumers.
 ## Pattern catalogue
 
 - Before building a capability, check `../road-atlas/patterns/INDEX.md` and the relevant `PATTERNS.md` for an existing pattern. Reuse or adapt it where it fits.
-- If a change adds, moves, renames or materially changes a reusable pattern, update this repo's `PATTERNS.md` in the same commit.
-- Never rename or delete a slug. Mark replaced patterns `superseded` and name the replacement.
+- `PATTERNS.md` does not have to be updated with each change. When you do edit it, never rename or delete a slug. Mark replaced patterns `superseded` and name the replacement.
